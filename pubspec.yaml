@@ -1,7 +1,7 @@
 name: sms_manager
 description: "A new Flutter project."
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.0.1+1
 
 environment:
   sdk: ^3.13.0
@@ -29,6 +29,8 @@ dependencies:
     sdk: flutter
   flutter_local_notifications: ^22.3.0
   package_info_plus: ^10.2.1
+  share_plus: ^13.3.0
+  file_picker: ^12.3.0
 dev_dependencies:
   flutter_test:
     sdk: flutter

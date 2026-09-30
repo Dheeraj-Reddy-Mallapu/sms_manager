@@ -11,6 +11,8 @@ import 'package:sms_manager/src/data/models/sms_thread.dart';
 import 'package:sms_manager/src/features/home/presentation/bloc/home_bloc.dart';
 import 'package:sms_manager/src/core/utils/date_formatter.dart';
 import 'package:sms_manager/src/services/native_sms_service.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:file_picker/file_picker.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -919,7 +921,7 @@ class _HomePageState extends State<HomePage> {
       context: context,
       useSafeArea: true,
       showDragHandle: true,
-      builder: (context) {
+      builder: (sheetContext) {
         return SafeArea(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -928,7 +930,7 @@ class _HomePageState extends State<HomePage> {
                 leading: const Icon(Icons.done_all_rounded),
                 title: const Text('Mark all as read'),
                 onTap: () {
-                  Navigator.pop(context);
+                  Navigator.pop(sheetContext);
                   showDialog(
                     context: context,
                     builder: (_) => AlertDialog(
@@ -955,16 +957,32 @@ class _HomePageState extends State<HomePage> {
               ),
 
               ListTile(
+                leading: const Icon(Icons.download_rounded),
+                title: const Text('Export Backup (XML)'),
+                onTap: () async {
+                  Navigator.pop(sheetContext);
+                  _handleExportBackup(context);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.upload_rounded),
+                title: const Text('Restore Backup (XML)'),
+                onTap: () async {
+                  Navigator.pop(sheetContext);
+                  _handleRestoreBackup(context);
+                },
+              ),
+              ListTile(
                 leading: const Icon(Icons.info_outline_rounded),
                 title: const Text('About'),
                 onTap: () async {
-                  Navigator.pop(context);
+                  Navigator.pop(sheetContext);
                   final info = await PackageInfo.fromPlatform();
                   if (!context.mounted) return;
 
                   showDialog(
                     context: context,
-                    builder: (context) => Dialog(
+                    builder: (dialogContext) => Dialog(
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(28),
                       ),
@@ -1080,6 +1098,111 @@ class _HomePageState extends State<HomePage> {
         );
       },
     );
+  }
+
+  Future<void> _handleExportBackup(BuildContext context) async {
+    try {
+      showDialog(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => const AlertDialog(
+          content: Row(
+            children: [
+              CircularProgressIndicator(),
+              SizedBox(width: 24),
+              Text('Generating backup...'),
+            ],
+          ),
+        ),
+      );
+      final path = await NativeSmsService.exportBackup();
+      if (!context.mounted) return;
+      Navigator.pop(context); // Close dialog
+      
+      if (path != null) {
+        // ignore: deprecated_member_use
+        await Share.shareXFiles([XFile(path)], subject: 'SMS Backup');
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Failed to generate backup')));
+      }
+    } catch (e) {
+      if (context.mounted) Navigator.pop(context);
+      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
+    }
+  }
+
+  Future<void> _handleRestoreBackup(BuildContext context) async {
+    try {
+      final isDefault = await NativeSmsService.isDefaultSmsApp();
+      if (!isDefault) {
+        if (!context.mounted) return;
+        final wantToSet = await showDialog<bool>(
+          context: context,
+          builder: (_) => AlertDialog(
+            title: const Text('Default SMS App Required'),
+            content: const Text(
+              'To restore messages, SMS Manager must temporarily be set as your default SMS app. You can change it back later.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Set as Default'),
+              ),
+            ],
+          ),
+        );
+
+        if (wantToSet != true) return;
+
+        final success = await NativeSmsService.requestDefaultSmsRole();
+        if (!success) {
+          if (!context.mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Failed to set as default SMS app.')),
+          );
+          return;
+        }
+      }
+
+      PlatformFile? result = await FilePicker.pickFile(
+        type: FileType.custom,
+        allowedExtensions: ['xml'],
+      );
+
+      if (result != null && result.path != null) {
+        if (!context.mounted) return;
+        showDialog(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => const AlertDialog(
+            content: Row(
+              children: [
+                CircularProgressIndicator(),
+                SizedBox(width: 24),
+                Text('Restoring messages...'),
+              ],
+            ),
+          ),
+        );
+
+        final count = await NativeSmsService.restoreBackup(result.path!);
+        if (!context.mounted) return;
+        Navigator.pop(context); // Close dialog
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Restored $count new messages successfully!')),
+        );
+        // Force sync to load restored messages
+        context.read<HomeBloc>().add(const LoadThreads(forceSync: true));
+      }
+    } catch (e) {
+      if (context.mounted) Navigator.pop(context);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Restore failed: $e')));
+    }
   }
 
   void _showDeleteSelectionDialog(BuildContext context, HomeLoaded state) {

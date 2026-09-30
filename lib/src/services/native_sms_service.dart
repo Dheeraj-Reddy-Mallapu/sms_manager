@@ -48,6 +48,22 @@ class NativeSmsService {
   }
 
   // ── Threads ──────────────────────────────────────────────────────
+  
+  static Future<String?> exportBackup() async {
+    try {
+      return await _queryChannel.invokeMethod<String>('exportBackup');
+    } catch (e) {
+      throw Exception('Failed to export backup: $e');
+    }
+  }
+
+  static Future<int> restoreBackup(String filePath) async {
+    try {
+      return await _queryChannel.invokeMethod<int>('restoreBackup', {'filePath': filePath}) ?? 0;
+    } catch (e) {
+      throw Exception('Failed to restore backup: $e');
+    }
+  }
 
   static Future<void> setActiveThread(int? threadId) async {
     try {

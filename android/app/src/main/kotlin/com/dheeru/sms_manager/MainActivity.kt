@@ -13,6 +13,9 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -48,13 +51,19 @@ class MainActivity : FlutterActivity() {
     private fun handleIntent(intent: Intent) {
         val action = intent.action
         if (action == Intent.ACTION_SENDTO || action == Intent.ACTION_SEND || action == Intent.ACTION_VIEW) {
+            val uri = intent.data
+            
+            // Let Flutter handle app:// deep links (e.g. from notifications)
+            if (uri != null && uri.scheme == "app") {
+                return
+            }
+
             var address = ""
             var body = ""
 
             if (action == Intent.ACTION_SEND) {
                 body = intent.getStringExtra(Intent.EXTRA_TEXT) ?: ""
             } else {
-                val uri = intent.data
                 if (uri != null) {
                     val ssp = uri.schemeSpecificPart ?: ""
                     val queryStartIndex = ssp.indexOf("?")
@@ -229,6 +238,33 @@ class MainActivity : FlutterActivity() {
                             result.success(simInfoList)
                         } catch (e: Exception) {
                             result.success(emptyList<Map<String, Any?>>())
+                        }
+                    }
+
+                    "exportBackup" -> {
+                        kotlinx.coroutines.CoroutineScope(Dispatchers.Main).launch {
+                            try {
+                                val filePath = SmsBackupRestore.exportToXml(this@MainActivity)
+                                result.success(filePath)
+                            } catch (e: Exception) {
+                                result.error("EXPORT_ERROR", e.message, null)
+                            }
+                        }
+                    }
+
+                    "restoreBackup" -> {
+                        val filePath = call.argument<String>("filePath")
+                        if (filePath == null) {
+                            result.error("INVALID_ARGUMENT", "filePath required", null)
+                            return@setMethodCallHandler
+                        }
+                        kotlinx.coroutines.CoroutineScope(Dispatchers.Main).launch {
+                            try {
+                                val count = SmsBackupRestore.restoreFromXml(this@MainActivity, filePath)
+                                result.success(count)
+                            } catch (e: Exception) {
+                                result.error("RESTORE_ERROR", e.message, null)
+                            }
                         }
                     }
 

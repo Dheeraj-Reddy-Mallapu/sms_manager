@@ -207,7 +207,7 @@ class _ConversationPageState extends State<ConversationPage> {
   }
 
   void _markVisibleRead() {
-    final state = context.read<ConversationBloc>().state;
+    final state = _conversationBloc.state;
     if (state is! ConversationLoaded) return;
 
     // All currently-loaded messages that are unread and not outgoing

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
+import 'package:sms_manager/src/core/routing/app_router.dart';
 import 'package:sms_manager/src/core/utils/date_formatter.dart';
 import 'package:sms_manager/src/core/widgets/smart_avatar.dart';
 import 'package:sms_manager/src/features/search/presentation/bloc/search_bloc.dart';
@@ -283,9 +284,10 @@ class _SearchPageState extends State<SearchPage> {
             child: InkWell(
               borderRadius: BorderRadius.circular(16),
               onTap: () {
-                context.push(
-                  '/home/conversation/${msg.threadId}?messageId=${msg.id}',
-                  extra: thread,
+                AppRoutes.toConversation(
+                  context,
+                  thread,
+                  highlightMessageId: msg.id,
                 );
               },
               child: Padding(

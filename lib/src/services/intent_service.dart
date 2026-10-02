@@ -12,20 +12,29 @@ class IntentService {
         final body = event['body'] as String?;
 
         if (address != null && address.isNotEmpty) {
-          // It's a SENDTO or VIEW intent with a specific number
+          // SENDTO / VIEW intent with a phone number — open or create conversation
           final threadId = await NativeSmsService.getOrCreateThreadId(address);
           if (threadId != null) {
-            appRouter.push(
-              '/home/conversation/$threadId',
-              extra: {'thread': null, 'initialBody': body},
+            final uri = Uri(
+              path: AppRoutes.buildConversationPath(threadId),
+              queryParameters: body != null ? {'initialBody': body} : null,
             );
+            appRouter.push(uri.toString());
           } else {
-            // Fallback to compose page if thread creation failed somehow
-            appRouter.push('/home/compose', extra: body);
+            // Fallback: open compose with just the body
+            final uri = Uri(
+              path: AppRoutes.composePath,
+              queryParameters: body != null ? {'initialBody': body} : null,
+            );
+            appRouter.push(uri.toString());
           }
         } else if (body != null && body.isNotEmpty) {
-          // It's a SEND intent (Share sheet) with just text
-          appRouter.push('/home/compose', extra: body);
+          // SEND intent (Share sheet) — open compose with pre-filled body
+          final uri = Uri(
+            path: AppRoutes.composePath,
+            queryParameters: {'initialBody': body},
+          );
+          appRouter.push(uri.toString());
         }
       }
     });

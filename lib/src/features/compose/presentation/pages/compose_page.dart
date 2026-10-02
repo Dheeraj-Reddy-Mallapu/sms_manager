@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
+import 'package:sms_manager/src/core/routing/app_router.dart';
 import 'package:sms_manager/src/services/native_sms_service.dart';
 import 'package:sms_manager/src/core/widgets/smart_avatar.dart';
 import 'package:sms_manager/src/data/models/sms_thread.dart';
@@ -84,9 +85,10 @@ class _ComposePageState extends State<ComposePage> {
         contactName: name.isNotEmpty ? name : null,
         contactPhotoUri: photoUri.isNotEmpty ? photoUri : null,
       );
-      context.pushReplacement(
-        '/home/conversation/$threadId',
-        extra: {'thread': tempThread, 'initialBody': widget.initialBody},
+      AppRoutes.toConversationReplace(
+        context,
+        thread: tempThread,
+        initialBody: widget.initialBody,
       );
     } else if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(

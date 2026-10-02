@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
@@ -10,23 +11,93 @@ import 'package:sms_manager/src/features/home/presentation/pages/home_page.dart'
 import 'package:sms_manager/src/features/home/presentation/pages/splash_page.dart';
 import 'package:sms_manager/src/features/search/presentation/pages/search_page.dart';
 
-/// Helper: wraps ConversationPage in its own BlocProvider so each
-/// conversation gets an independent ConversationBloc instance.
-Widget _conversationRoute(int threadId, SmsThread? thread) {
-  return BlocProvider<ConversationBloc>(
-    create: (_) => sl<ConversationBloc>(),
-    child: ConversationPage(
-      threadId: threadId,
-      address: thread?.address,
-      contactName: thread?.contactName,
-      contactPhotoUri: thread?.contactPhotoUri,
-    ),
-  );
+// ── Centralised Navigation ─────────────────────────────────────────────────
+//
+// All navigation in the app goes through this class. Route path strings
+// live here only — no page should hardcode a route string.
+
+class AppRoutes {
+  AppRoutes._();
+
+  // ── Route paths (internal) ─────────────────────────────────────────────
+
+  static const home = '/home';
+  static const _conversation = '/home/conversation';
+  static const _compose = '/home/compose';
+  static const _search = '/home/search';
+
+  // ── Path builders (for use outside the widget tree, e.g. IntentService) ─
+
+  /// Build the conversation path string without context.
+  static String buildConversationPath(int threadId) => '$_conversation/$threadId';
+
+  /// Compose path string for use outside widget tree.
+  static const composePath = _compose;
+
+  // ── Navigation methods ─────────────────────────────────────────────────
+
+  /// Open a conversation for [thread].
+  /// Always uses push() — back button will return to the caller.
+  static void toConversation(
+    BuildContext context,
+    SmsThread thread, {
+    int? highlightMessageId,
+    int? targetDate,
+  }) {
+    final query = <String, String>{};
+    if (highlightMessageId != null) query['messageId'] = highlightMessageId.toString();
+    if (targetDate != null) query['targetDate'] = targetDate.toString();
+    if (thread.address.isNotEmpty) query['address'] = thread.address;
+    if (thread.contactName != null) query['contactName'] = thread.contactName!;
+    if (thread.contactPhotoUri != null) query['contactPhotoUri'] = thread.contactPhotoUri!;
+
+    final uri = Uri(path: '$_conversation/${thread.id}', queryParameters: query.isEmpty ? null : query);
+    context.push(uri.toString());
+  }
+
+  /// Open a conversation by threadId only (e.g. from a compose flow where the
+  /// SmsThread was just created and contact info is available inline).
+  static void toConversationReplace(
+    BuildContext context, {
+    required SmsThread thread,
+    String? initialBody,
+  }) {
+    final query = <String, String>{};
+    if (thread.address.isNotEmpty) query['address'] = thread.address;
+    if (thread.contactName != null) query['contactName'] = thread.contactName!;
+    if (thread.contactPhotoUri != null) query['contactPhotoUri'] = thread.contactPhotoUri!;
+    if (initialBody != null) query['initialBody'] = initialBody;
+
+    final uri = Uri(path: '$_conversation/${thread.id}', queryParameters: query.isEmpty ? null : query);
+    context.pushReplacement(uri.toString());
+  }
+
+  /// Open the compose screen.
+  static void toCompose(BuildContext context, {String? initialBody}) {
+    final uri = Uri(
+      path: _compose,
+      queryParameters: initialBody != null ? {'initialBody': initialBody} : null,
+    );
+    context.push(uri.toString());
+  }
+
+
+  /// Open the search screen.
+  static void toSearch(BuildContext context) {
+    context.push(_search);
+  }
+
+  /// Navigate to home, clearing the entire stack.
+  static void toHome(BuildContext context) {
+    context.go(home);
+  }
 }
+
+// ── Router ─────────────────────────────────────────────────────────────────
 
 final appRouter = GoRouter(
   initialLocation: '/',
-  debugLogDiagnostics: false,
+  debugLogDiagnostics: kDebugMode,
   routes: [
     GoRoute(path: '/', builder: (context, state) => const SplashPage()),
 
@@ -38,35 +109,22 @@ final appRouter = GoRouter(
           path: 'conversation/:threadId',
           builder: (context, state) {
             final threadId = int.parse(state.pathParameters['threadId']!);
-            final highlightMessageIdStr =
-                state.uri.queryParameters['messageId'];
-            final highlightMessageId = highlightMessageIdStr != null
-                ? int.tryParse(highlightMessageIdStr)
-                : null;
-
-            final targetDateStr = state.uri.queryParameters['targetDate'];
-            final targetDate = targetDateStr != null
-                ? int.tryParse(targetDateStr)
-                : null;
-
-            SmsThread? thread;
-            String? initialBody;
-
-            if (state.extra is SmsThread) {
-              thread = state.extra as SmsThread;
-            } else if (state.extra is Map<String, dynamic>) {
-              final map = state.extra as Map<String, dynamic>;
-              thread = map['thread'] as SmsThread?;
-              initialBody = map['initialBody'] as String?;
-            }
+            final query = state.uri.queryParameters;
+            
+            final highlightMessageId = int.tryParse(query['messageId'] ?? '');
+            final targetDate = int.tryParse(query['targetDate'] ?? '');
+            final address = query['address'];
+            final contactName = query['contactName'];
+            final contactPhotoUri = query['contactPhotoUri'];
+            final initialBody = query['initialBody'];
 
             return BlocProvider<ConversationBloc>(
               create: (_) => sl<ConversationBloc>(),
               child: ConversationPage(
                 threadId: threadId,
-                address: thread?.address,
-                contactName: thread?.contactName,
-                contactPhotoUri: thread?.contactPhotoUri,
+                address: address,
+                contactName: contactName,
+                contactPhotoUri: contactPhotoUri,
                 initialBody: initialBody,
                 highlightMessageId: highlightMessageId,
                 targetDate: targetDate,
@@ -77,7 +135,7 @@ final appRouter = GoRouter(
         GoRoute(
           path: 'compose',
           builder: (context, state) {
-            final initialBody = state.extra as String?;
+            final initialBody = state.uri.queryParameters['initialBody'];
             return ComposePage(initialBody: initialBody);
           },
         ),
@@ -86,16 +144,6 @@ final appRouter = GoRouter(
           builder: (context, state) => const SearchPage(),
         ),
       ],
-    ),
-
-    // ── Top-level deep link for notification taps ──────────────────────────
-    // e.g. notification opens /conversation/42 without going through /home
-    GoRoute(
-      path: '/conversation/:threadId',
-      builder: (context, state) {
-        final threadId = int.parse(state.pathParameters['threadId']!);
-        return _conversationRoute(threadId, null);
-      },
     ),
   ],
 );

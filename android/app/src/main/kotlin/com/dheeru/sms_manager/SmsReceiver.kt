@@ -182,7 +182,7 @@ class SmsReceiver : BroadcastReceiver() {
         val openIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             action = Intent.ACTION_VIEW
-            data = Uri.parse("app://smsmanager/conversation/$threadId")
+            data = Uri.parse("app://smsmanager/home/conversation/$threadId")
         }
         val openPending = PendingIntent.getActivity(
             context, address.hashCode(), openIntent ?: Intent(),

@@ -57,6 +57,10 @@ class SmsRepository {
     return cached;
   }
 
+  Future<SmsThread?> getThreadById(int threadId) async {
+    return await _db.getThreadById(threadId);
+  }
+
   Future<List<SmsThread>> _fetchAndCacheThreads({
     int limit = 10000,
     int offset = 0,
@@ -65,17 +69,7 @@ class SmsRepository {
       limit: limit,
       offset: offset,
     );
-    final threads = nativeData.map((raw) {
-      final thread = SmsThread.fromMap(raw);
-      final category = SmsClassifier.classify(
-        address: thread.address,
-        body: thread.snippet,
-        contactName: thread.contactName,
-      );
-      return thread.copyWith(
-        category: category.isNotEmpty ? category : 'Updates',
-      );
-    }).toList();
+    final threads = nativeData.map((raw) => _parseAndClassifyThread(raw)).toList();
     if (threads.isNotEmpty) {
       await _db.upsertThreads(threads);
     }
@@ -145,17 +139,7 @@ class SmsRepository {
       final lastSync = await getLastSyncTimestamp();
       try {
         final nativeData = await NativeSmsService.fetchThreadsSince(lastSync);
-        final threads = nativeData.map((raw) {
-          final thread = SmsThread.fromMap(raw);
-          final category = SmsClassifier.classify(
-            address: thread.address,
-            body: thread.snippet,
-            contactName: thread.contactName,
-          );
-          return thread.copyWith(
-            category: category.isNotEmpty ? category : 'Updates',
-          );
-        }).toList();
+        final threads = nativeData.map((raw) => _parseAndClassifyThread(raw)).toList();
 
         if (threads.isNotEmpty) {
           await _db.upsertThreads(threads);
@@ -252,17 +236,21 @@ class SmsRepository {
       return (t['address'] as String? ?? '') == address;
     }).toList();
     if (matched.isNotEmpty) {
-      var thread = SmsThread.fromMap(matched.first);
-      final category = SmsClassifier.classify(
-        address: thread.address,
-        body: thread.snippet,
-        contactName: thread.contactName,
-      );
-      thread = thread.copyWith(
-        category: category.isNotEmpty ? category : 'Updates',
-      );
+      final thread = _parseAndClassifyThread(matched.first);
       await _db.upsertThread(thread);
     }
+  }
+
+  SmsThread _parseAndClassifyThread(dynamic raw) {
+    var thread = SmsThread.fromMap(raw as Map<String, dynamic>);
+    final category = SmsClassifier.classify(
+      address: thread.address,
+      body: thread.snippet,
+      contactName: thread.contactName,
+    );
+    return thread.copyWith(
+      category: category.isNotEmpty ? category : 'Updates',
+    );
   }
 
   // ── Send / Mark / Delete ──────────────────────────────────────────────────

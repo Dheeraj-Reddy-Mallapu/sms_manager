@@ -1,9 +1,9 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:sms_manager/src/core/routing/app_router.dart';
 import 'package:sms_manager/src/services/sms_extractor.dart';
 import 'package:sms_manager/src/core/widgets/smart_avatar.dart';
 import 'package:sms_manager/src/core/widgets/timeline_scrollbar.dart';
@@ -102,7 +102,7 @@ class _HomePageState extends State<HomePage> {
       ),
       floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
       floatingActionButton: FloatingActionButton(
-        onPressed: () => context.go('/home/compose'),
+        onPressed: () => AppRoutes.toCompose(context),
         backgroundColor: colorScheme.primaryContainer,
         elevation: 0,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -176,7 +176,7 @@ class _HomePageState extends State<HomePage> {
               actions: [
                 IconButton(
                   icon: const Icon(Icons.search),
-                  onPressed: () => context.push('/home/search'),
+                  onPressed: () => AppRoutes.toSearch(context),
                   tooltip: 'Search',
                 ),
                 IconButton(
@@ -498,9 +498,10 @@ class _HomePageState extends State<HomePage> {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
-        onTap: () => context.push(
-          '/home/conversation/${thread.id}?targetDate=${thread.date}',
-          extra: thread,
+        onTap: () => AppRoutes.toConversation(
+          context,
+          thread,
+          targetDate: thread.date,
         ),
         child: Padding(
           padding: const EdgeInsets.all(16.0),
@@ -673,10 +674,7 @@ class _HomePageState extends State<HomePage> {
         if (state.isSelectionMode) {
           context.read<HomeBloc>().add(ToggleThreadSelection(thread.id));
         } else {
-          context.go(
-            '/home/conversation/${thread.id}?targetDate=${thread.date}',
-            extra: thread,
-          );
+          AppRoutes.toConversation(context, thread);
         }
       },
       borderRadius: BorderRadius.circular(12),
@@ -1201,6 +1199,7 @@ class _HomePageState extends State<HomePage> {
       }
     } catch (e) {
       if (context.mounted) Navigator.pop(context);
+      if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Restore failed: $e')));
     }
   }
@@ -1288,10 +1287,7 @@ class _HomePageState extends State<HomePage> {
                     label: 'Message',
                     onTap: () {
                       Navigator.pop(context);
-                      context.push(
-                        '/home/conversation/${thread.id}',
-                        extra: thread,
-                      );
+                      AppRoutes.toConversation(context, thread);
                     },
                   ),
                   _actionButton(

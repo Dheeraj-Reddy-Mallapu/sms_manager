@@ -140,6 +140,8 @@ class ConversationLoaded extends ConversationState {
   final List<SmsMessage> messages;
   final int threadId;
   final String address;
+  final String? contactName;
+  final String? contactPhotoUri;
   final bool hasMore;
   final bool isLoadingMore;
   final bool isSending;
@@ -156,6 +158,8 @@ class ConversationLoaded extends ConversationState {
     required this.messages,
     required this.threadId,
     required this.address,
+    this.contactName,
+    this.contactPhotoUri,
     this.hasMore = true,
     this.isLoadingMore = false,
     this.isSending = false,
@@ -190,11 +194,15 @@ class ConversationLoaded extends ConversationState {
     int? scrollToMessageId,
     Set<int>? alreadyReadIds,
     List<Map<String, dynamic>>? simInfoList,
+    String? contactName,
+    String? contactPhotoUri,
   }) {
     return ConversationLoaded(
       messages: messages ?? this.messages,
       threadId: threadId,
       address: address,
+      contactName: contactName ?? this.contactName,
+      contactPhotoUri: contactPhotoUri ?? this.contactPhotoUri,
       hasMore: hasMore ?? this.hasMore,
       isLoadingMore: isLoadingMore ?? this.isLoadingMore,
       isSending: isSending ?? this.isSending,
@@ -214,6 +222,8 @@ class ConversationLoaded extends ConversationState {
     messages,
     threadId,
     address,
+    contactName,
+    contactPhotoUri,
     hasMore,
     isLoadingMore,
     isSending,
@@ -274,11 +284,25 @@ class ConversationBloc extends Bloc<ConversationEvent, ConversationState> {
   ) async {
     emit(ConversationLoading());
 
+    String address = event.address;
+    String? contactName;
+    String? contactPhotoUri;
+
+    // If navigated via deep link with only threadId, fetch details from DB
+    if (address.isEmpty) {
+      final thread = await repository.getThreadById(event.threadId);
+      if (thread != null) {
+        address = thread.address;
+        contactName = thread.contactName;
+        contactPhotoUri = thread.contactPhotoUri;
+      }
+    }
+
     // Subscribe to incoming stream for this conversation
     await _incomingSubscription?.cancel();
     _incomingSubscription = repository.incomingSmsStream.listen((data) {
       final addr = data['address'] as String? ?? '';
-      if (addr == event.address || event.address.isEmpty) {
+      if (addr == address || address.isEmpty) {
         add(IncomingMessageReceived(data));
       }
     }, onError: (_) {});
@@ -289,7 +313,6 @@ class ConversationBloc extends Bloc<ConversationEvent, ConversationState> {
           ? 5000
           : _pageSize;
 
-      // Fetch newest 50 (or 5000) from cache (fast), then refresh from native
       final cached = await repository.getMessages(
         event.threadId,
         limit: limit,
@@ -300,26 +323,33 @@ class ConversationBloc extends Bloc<ConversationEvent, ConversationState> {
       int? effectiveScrollId = event.highlightMessageId;
 
       if (effectiveScrollId == null && event.targetDate != null) {
-        // Try to find the message that matches this exact date to scroll to (no highlight)
         try {
-          final targetMsg = cached.firstWhere(
-            (m) => m.date == event.targetDate,
-          );
+          final targetMsg = cached.firstWhere((m) => m.date == event.targetDate);
           effectiveScrollId = targetMsg.id;
         } catch (_) {}
       }
 
-      final displayList = _toDisplayOrder(cached);
-
-      // hasMore: if we got a full page, assume there are more
-      final hasMore = cached.length >= limit;
+      // Fetch SIM info early so both cache and fresh emissions have the same ComposeBar height
+      final simInfoList = await repository.getSimInfo();
+      int? defaultSimId;
+      if (simInfoList.isNotEmpty) {
+        final defaultSim = simInfoList.cast<Map<String, dynamic>>().firstWhere(
+          (sim) => sim['isDefault'] == true,
+          orElse: () => simInfoList.first,
+        );
+        defaultSimId = defaultSim['subscriptionId'] as int?;
+      }
 
       emit(
         ConversationLoaded(
-          messages: displayList,
+          messages: cached,
           threadId: event.threadId,
-          address: event.address,
-          hasMore: hasMore,
+          address: address,
+          contactName: contactName,
+          contactPhotoUri: contactPhotoUri,
+          hasMore: cached.length >= limit,
+          simInfoList: simInfoList,
+          selectedSimId: defaultSimId,
           highlightMessageId: effectiveHighlightId,
           scrollToMessageId: effectiveScrollId,
         ),
@@ -332,24 +362,16 @@ class ConversationBloc extends Bloc<ConversationEvent, ConversationState> {
         offset: 0,
         forceSync: true,
       );
-      final freshDisplay = _toDisplayOrder(fresh);
 
-      final simInfoList = await repository.getSimInfo();
-      int? defaultSimId;
-      if (simInfoList.isNotEmpty) {
-        final defaultSim = simInfoList.cast<Map<String, dynamic>>().firstWhere(
-          (sim) => sim['isDefault'] == true,
-          orElse: () => simInfoList.first,
-        );
-        defaultSimId = defaultSim['subscriptionId'] as int?;
-      }
 
       if (!isClosed) {
         emit(
           ConversationLoaded(
-            messages: freshDisplay,
+            messages: fresh,
             threadId: event.threadId,
-            address: event.address,
+            address: address,
+            contactName: contactName,
+            contactPhotoUri: contactPhotoUri,
             hasMore: fresh.length >= limit,
             simInfoList: simInfoList,
             selectedSimId: defaultSimId,
@@ -424,7 +446,7 @@ class ConversationBloc extends Bloc<ConversationEvent, ConversationState> {
       );
 
       if (success) {
-        // Just reload from local DB since repository.sendSms did the optimistic insert.
+        // Reload from local DB — repository.sendSms did the optimistic insert.
         // The background native broadcast will later trigger SystemMessagesChanged to update to Sent status.
         final fresh = await repository.getMessages(
           event.threadId,
@@ -432,27 +454,24 @@ class ConversationBloc extends Bloc<ConversationEvent, ConversationState> {
           offset: 0,
           forceSync: false,
         );
-        final freshDisplay = _toDisplayOrder(fresh);
-        final merged = _mergeMessages(current.messages, freshDisplay);
-
+        final merged = _mergeMessages(current.messages, fresh);
         if (!isClosed) {
           emit(current.copyWith(messages: merged, isSending: false));
         }
       } else {
-        // If native send completely failed before even queueing
-        // Just reload from DB (optimistic message type was set to 5 by repository)
+        // Native send failed before queueing — reload from DB
         final fresh = await repository.getMessages(
           event.threadId,
           limit: _pageSize,
           offset: 0,
           forceSync: false,
         );
-        final freshDisplay = _toDisplayOrder(fresh);
-        final merged = _mergeMessages(current.messages, freshDisplay);
+        final merged = _mergeMessages(current.messages, fresh);
         if (!isClosed) {
           emit(current.copyWith(messages: merged, isSending: false));
         }
       }
+
     } catch (_) {
       if (!isClosed) emit(current.copyWith(isSending: false));
     }
@@ -604,8 +623,7 @@ class ConversationBloc extends Bloc<ConversationEvent, ConversationState> {
       offset: 0,
       forceSync: true,
     );
-    final freshDisplay = _toDisplayOrder(fresh);
-    final merged = _mergeMessages(current.messages, freshDisplay);
+    final merged = _mergeMessages(current.messages, fresh);
 
     if (!isClosed) {
       emit(current.copyWith(messages: merged));
@@ -614,10 +632,6 @@ class ConversationBloc extends Bloc<ConversationEvent, ConversationState> {
 
   // ── Helpers ────────────────────────────────────────────────────────────
 
-  /// Keep DESC order (newest first) for display with reverse: true ListView.
-  List<SmsMessage> _toDisplayOrder(List<SmsMessage> descList) {
-    return descList;
-  }
 
   /// Merges a fresh page of newest messages with the currently loaded older messages.
   /// Returns DESC order (newest first) for reverse:true ListView.
@@ -669,12 +683,7 @@ class ConversationBloc extends Bloc<ConversationEvent, ConversationState> {
         offset: 0,
         forceSync: true,
       );
-      final freshDisplay = _toDisplayOrder(fresh);
-
-      // We only merge the first page so we don't overwrite older loaded messages.
-      // If the user scrolled deep and an old message was deleted by another app,
-      // they might still see it until they refresh, but that's a rare edge case.
-      final merged = _mergeMessages(current.messages, freshDisplay);
+      final merged = _mergeMessages(current.messages, fresh);
 
       if (!isClosed) {
         emit(current.copyWith(messages: merged));

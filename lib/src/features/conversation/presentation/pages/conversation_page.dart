@@ -1,20 +1,21 @@
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:sms_manager/src/core/routing/app_router.dart';
+import 'package:sms_manager/src/core/widgets/smart_avatar.dart';
+import 'package:sms_manager/src/core/widgets/timeline_scrollbar.dart';
 import 'package:sms_manager/src/data/models/sms_message.dart';
 import 'package:sms_manager/src/features/conversation/presentation/bloc/conversation_bloc.dart';
-import 'package:sms_manager/src/features/conversation/presentation/widgets/message_bubble.dart';
-import 'package:sms_manager/src/features/conversation/presentation/widgets/highlight_pulser.dart';
-import 'package:sms_manager/src/features/conversation/presentation/widgets/date_separator.dart';
 import 'package:sms_manager/src/features/conversation/presentation/widgets/compose_bar.dart';
+import 'package:sms_manager/src/features/conversation/presentation/widgets/date_separator.dart';
+import 'package:sms_manager/src/features/conversation/presentation/widgets/highlight_pulser.dart';
+import 'package:sms_manager/src/features/conversation/presentation/widgets/message_bubble.dart';
 import 'package:sms_manager/src/features/conversation/presentation/widgets/message_context_menu.dart';
 import 'package:sms_manager/src/features/conversation/presentation/widgets/scroll_to_bottom_fab.dart';
 import 'package:sms_manager/src/features/home/presentation/bloc/home_bloc.dart';
-import 'package:sms_manager/src/core/widgets/smart_avatar.dart';
-import 'package:sms_manager/src/core/widgets/timeline_scrollbar.dart';
 import 'package:sms_manager/src/services/native_sms_service.dart';
 
 class ConversationPage extends StatefulWidget {
@@ -52,13 +53,19 @@ class _ConversationPageState extends State<ConversationPage> {
   // For read-tracking: set of message IDs currently visible
   Timer? _readDebounce;
 
+  late final ConversationBloc _conversationBloc;
+  late final HomeBloc _homeBloc;
+
   @override
   void initState() {
     super.initState();
+    _conversationBloc = context.read<ConversationBloc>();
+    _homeBloc = context.read<HomeBloc>();
+    
     NativeSmsService.setActiveThread(widget.threadId);
     _scrollController.addListener(_onScroll);
     final address = widget.address ?? '';
-    context.read<ConversationBloc>().add(
+    _conversationBloc.add(
       LoadMessages(
         widget.threadId,
         address: address,
@@ -66,13 +73,8 @@ class _ConversationPageState extends State<ConversationPage> {
         targetDate: widget.targetDate,
       ),
     );
-    // Ensure we always start at the bottom (newest messages) after first frame.
-    // reverse:true should do this automatically, but an explicit jump handles edge cases.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollController.hasClients && widget.highlightMessageId == null) {
-        _scrollController.jumpTo(0.0);
-      }
-    });
+    // reverse:true on the ListView handles initial bottom scroll position automatically.
+
   }
 
   @override
@@ -86,7 +88,7 @@ class _ConversationPageState extends State<ConversationPage> {
     }
     // Notify HomeBloc to refresh read states from SQLite — instant, no native call
     try {
-      context.read<HomeBloc>().add(const RefreshReadState());
+      _homeBloc.add(const RefreshReadState());
     } catch (_) {}
     super.dispose();
   }
@@ -215,23 +217,9 @@ class _ConversationPageState extends State<ConversationPage> {
         .toList();
     if (unreadIds.isEmpty) return;
 
-    context.read<ConversationBloc>().add(
+    _conversationBloc.add(
       MarkVisibleAsRead(widget.threadId, unreadIds),
     );
-  }
-
-  String get _displayName => widget.contactName?.isNotEmpty == true
-      ? widget.contactName!
-      : widget.address?.isNotEmpty == true
-      ? widget.address!
-      : 'Unknown';
-
-  bool get _canReply {
-    final addr = widget.address ?? '';
-    if (addr.isEmpty) return false;
-    // If it contains a letter, it's an alphanumeric sender ID (not replyable via SMS)
-    // except if it is an email address (has '@'), some carriers support email to SMS but mostly no.
-    return !RegExp(r'[a-zA-Z]').hasMatch(addr);
   }
 
   @override
@@ -253,22 +241,46 @@ class _ConversationPageState extends State<ConversationPage> {
             );
           }
 
-          // Scroll to highlighted message
+          // Scroll to highlighted message ONLY if it exists in the current state (prevents premature scrolling on small cache loads)
           if (state.scrollToMessageId != null && !_didHighlight) {
-            _didHighlight = true;
-            _scrollToHighlight(state.scrollToMessageId!);
-          } else if (!_didHighlight) {
+            if (state.messages.any((m) => m.id == state.scrollToMessageId)) {
+              _didHighlight = true;
+              _scrollToHighlight(state.scrollToMessageId!);
+            }
+          } else if (state.scrollToMessageId == null && !_didHighlight) {
             _didHighlight = true;
           }
         }
       },
       builder: (context, state) {
+        // Contact info comes from widget params (if navigating from within app via SmsThread extra)
+        // OR from the BLoC state (if navigating via deep link where extra is null).
+        String address = widget.address ?? '';
+        String? contactName = widget.contactName;
+        String? contactPhotoUri = widget.contactPhotoUri;
+
+        if (state is ConversationLoaded) {
+          if (address.isEmpty) address = state.address;
+          contactName ??= state.contactName;
+          contactPhotoUri ??= state.contactPhotoUri;
+        }
+
+        final canReply =
+            address.isNotEmpty && !RegExp(r'[a-zA-Z]').hasMatch(address);
         final isMultiSelect =
             state is ConversationLoaded && state.selectedIds.isNotEmpty;
 
         return Scaffold(
           backgroundColor: colorScheme.surface,
-          appBar: _buildAppBar(context, state, colorScheme, isMultiSelect),
+          appBar: _buildAppBar(
+            context,
+            state,
+            colorScheme,
+            isMultiSelect,
+            address,
+            contactName,
+            contactPhotoUri,
+          ),
           body: GestureDetector(
             onTap: () => FocusScope.of(context).unfocus(),
             behavior: HitTestBehavior.translucent,
@@ -293,39 +305,29 @@ class _ConversationPageState extends State<ConversationPage> {
                 ),
                 // Compose bar (hidden in multi-select mode)
                 if (!isMultiSelect)
-                  _canReply
-                      ? BlocBuilder<ConversationBloc, ConversationState>(
-                          builder: (context, state) {
-                            final isSending =
-                                state is ConversationLoaded && state.isSending;
-                            final simInfoList = state is ConversationLoaded
-                                ? state.simInfoList
-                                : const <Map<String, dynamic>>[];
-                            final selectedSimId = state is ConversationLoaded
-                                ? state.selectedSimId
-                                : null;
-
-                            return ComposeBar(
-                              address: widget.address ?? '',
-                              isSending: isSending,
-                              simInfoList: simInfoList,
-                              selectedSimId: selectedSimId,
-                              initialBody: widget.initialBody,
-                              onSend: (body) {
-                                context.read<ConversationBloc>().add(
-                                  SendMessage(
-                                    threadId: widget.threadId,
-                                    address: widget.address ?? '',
-                                    body: body,
-                                  ),
-                                );
-                              },
-                              onSimSelected: (id) {
-                                context.read<ConversationBloc>().add(
-                                  SelectSim(id),
-                                );
-                              },
+                  canReply
+                      ? ComposeBar(
+                          address: address,
+                          isSending:
+                              state is ConversationLoaded && state.isSending,
+                          simInfoList: state is ConversationLoaded
+                              ? state.simInfoList
+                              : const <Map<String, dynamic>>[],
+                          selectedSimId: state is ConversationLoaded
+                              ? state.selectedSimId
+                              : null,
+                          initialBody: widget.initialBody,
+                          onSend: (body) {
+                            context.read<ConversationBloc>().add(
+                              SendMessage(
+                                threadId: widget.threadId,
+                                address: address,
+                                body: body,
+                              ),
                             );
+                          },
+                          onSimSelected: (id) {
+                            context.read<ConversationBloc>().add(SelectSim(id));
                           },
                         )
                       : Container(
@@ -353,6 +355,9 @@ class _ConversationPageState extends State<ConversationPage> {
     ConversationState state,
     ColorScheme colorScheme,
     bool isMultiSelect,
+    String address,
+    String? contactName,
+    String? contactPhotoUri,
   ) {
     if (isMultiSelect && state is ConversationLoaded) {
       return _buildMultiSelectAppBar(context, state, colorScheme);
@@ -360,10 +365,28 @@ class _ConversationPageState extends State<ConversationPage> {
     if (_isSearching) {
       return _buildSearchAppBar(context, colorScheme);
     }
-    return _buildNormalAppBar(context, colorScheme);
+    return _buildNormalAppBar(
+      context,
+      colorScheme,
+      address,
+      contactName,
+      contactPhotoUri,
+    );
   }
 
-  AppBar _buildNormalAppBar(BuildContext context, ColorScheme colorScheme) {
+  AppBar _buildNormalAppBar(
+    BuildContext context,
+    ColorScheme colorScheme,
+    String address,
+    String? contactName,
+    String? contactPhotoUri,
+  ) {
+    String displayName = contactName?.isNotEmpty == true
+        ? contactName!
+        : address.isNotEmpty
+        ? address
+        : 'Unknown';
+
     return AppBar(
       backgroundColor: colorScheme.surface,
       surfaceTintColor: Colors.transparent,
@@ -373,16 +396,16 @@ class _ConversationPageState extends State<ConversationPage> {
       ),
       title: GestureDetector(
         onTap: () {
-          if (widget.address != null && widget.address!.isNotEmpty) {
-            NativeSmsService.openContactCard(widget.address!);
+          if (address.isNotEmpty) {
+            NativeSmsService.openContactCard(address);
           }
         },
         child: Row(
           children: [
             SmartAvatar(
-              overrideAddress: widget.address,
-              overrideContactName: widget.contactName,
-              overrideContactPhotoUri: widget.contactPhotoUri,
+              overrideAddress: address,
+              overrideContactName: contactName,
+              overrideContactPhotoUri: contactPhotoUri,
               radius: 18,
             ),
             const SizedBox(width: 10),
@@ -391,7 +414,7 @@ class _ConversationPageState extends State<ConversationPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    _displayName,
+                    displayName,
                     style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.bold,
@@ -399,11 +422,9 @@ class _ConversationPageState extends State<ConversationPage> {
                     ),
                     overflow: TextOverflow.ellipsis,
                   ),
-                  if (widget.address != null &&
-                      widget.address!.isNotEmpty &&
-                      widget.contactName != null)
+                  if (address.isNotEmpty && contactName != null)
                     Text(
-                      widget.address!,
+                      address,
                       style: TextStyle(
                         fontSize: 11,
                         color: colorScheme.onSurfaceVariant,
@@ -692,7 +713,7 @@ class _ConversationPageState extends State<ConversationPage> {
         );
       },
       onForward: () {
-        context.go('/home/compose', extra: message.body);
+        AppRoutes.toCompose(context, initialBody: message.body);
       },
       onStar: () =>
           context.read<ConversationBloc>().add(ToggleStarMessage(message)),

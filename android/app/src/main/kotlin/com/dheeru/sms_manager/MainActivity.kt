@@ -574,7 +574,7 @@ class MainActivity : FlutterActivity() {
                                                 .build()
                                         }
 
-                                        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("app://smsmanager/conversation/$threadId"))
+                                        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("app://smsmanager/home/conversation/$threadId"))
                                         intent.setClass(this@MainActivity, MainActivity::class.java)
 
                                         val builder = android.content.pm.ShortcutInfo.Builder(this@MainActivity, "thread_$threadId")

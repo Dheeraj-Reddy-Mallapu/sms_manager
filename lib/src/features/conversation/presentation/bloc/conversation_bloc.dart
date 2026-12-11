@@ -109,6 +109,14 @@ class SearchMessages extends ConversationEvent {
   List<Object?> get props => [query];
 }
 
+class StepSearchMatch extends ConversationEvent {
+  /// +1 moves toward older matches (up), -1 moves toward newer matches (down).
+  final int delta;
+  const StepSearchMatch(this.delta);
+  @override
+  List<Object?> get props => [delta];
+}
+
 class ClearSearch extends ConversationEvent {
   const ClearSearch();
 }
@@ -170,6 +178,8 @@ class ConversationLoaded extends ConversationState {
   final Set<int> selectedIds;
   final bool isSearchActive;
   final String searchQuery;
+  final List<int> searchMatchIds;
+  final int activeSearchMatchIndex;
   final int? selectedSimId;
   final int? highlightMessageId;
   final int? scrollToMessageId;
@@ -188,6 +198,8 @@ class ConversationLoaded extends ConversationState {
     this.selectedIds = const {},
     this.isSearchActive = false,
     this.searchQuery = '',
+    this.searchMatchIds = const [],
+    this.activeSearchMatchIndex = 0,
     this.selectedSimId,
     this.highlightMessageId,
     this.scrollToMessageId,
@@ -195,11 +207,14 @@ class ConversationLoaded extends ConversationState {
     this.simInfoList = const [],
   });
 
-  List<SmsMessage> get displayMessages {
-    if (searchQuery.isEmpty) return messages;
-    final q = searchQuery.toLowerCase();
-    return messages.where((m) => m.body.toLowerCase().contains(q)).toList();
-  }
+  List<SmsMessage> get displayMessages => messages;
+
+  int? get activeSearchMatchId =>
+      (searchMatchIds.isNotEmpty &&
+          activeSearchMatchIndex >= 0 &&
+          activeSearchMatchIndex < searchMatchIds.length)
+      ? searchMatchIds[activeSearchMatchIndex]
+      : null;
 
   int get unreadBelow => messages.where((m) => !m.read && !m.isOutgoing).length;
 
@@ -211,9 +226,12 @@ class ConversationLoaded extends ConversationState {
     Set<int>? selectedIds,
     bool? isSearchActive,
     String? searchQuery,
+    List<int>? searchMatchIds,
+    int? activeSearchMatchIndex,
     int? selectedSimId,
     int? highlightMessageId,
     int? scrollToMessageId,
+    bool clearHighlight = false,
     Set<int>? alreadyReadIds,
     List<Map<String, dynamic>>? simInfoList,
     String? contactName,
@@ -231,9 +249,16 @@ class ConversationLoaded extends ConversationState {
       selectedIds: selectedIds ?? this.selectedIds,
       isSearchActive: isSearchActive ?? this.isSearchActive,
       searchQuery: searchQuery ?? this.searchQuery,
+      searchMatchIds: searchMatchIds ?? this.searchMatchIds,
+      activeSearchMatchIndex:
+          activeSearchMatchIndex ?? this.activeSearchMatchIndex,
       selectedSimId: selectedSimId ?? this.selectedSimId,
-      highlightMessageId: highlightMessageId ?? this.highlightMessageId,
-      scrollToMessageId: scrollToMessageId ?? this.scrollToMessageId,
+      highlightMessageId: clearHighlight
+          ? null
+          : (highlightMessageId ?? this.highlightMessageId),
+      scrollToMessageId: clearHighlight
+          ? null
+          : (scrollToMessageId ?? this.scrollToMessageId),
       alreadyReadIds: alreadyReadIds ?? this.alreadyReadIds,
       simInfoList: simInfoList ?? this.simInfoList,
     );
@@ -252,6 +277,8 @@ class ConversationLoaded extends ConversationState {
     selectedIds,
     isSearchActive,
     searchQuery,
+    searchMatchIds,
+    activeSearchMatchIndex,
     selectedSimId,
     highlightMessageId,
     scrollToMessageId,
@@ -289,6 +316,7 @@ class ConversationBloc extends Bloc<ConversationEvent, ConversationState> {
     on<SelectMessage>(_onSelectMessage);
     on<ClearSelection>(_onClearSelection);
     on<SearchMessages>(_onSearch);
+    on<StepSearchMatch>(_onStepSearchMatch);
     on<ClearSearch>(_onClearSearch);
     on<MarkVisibleAsRead>(_onMarkVisibleAsRead);
     on<IncomingMessageReceived>(_onIncomingMessage);
@@ -660,16 +688,133 @@ class ConversationBloc extends Bloc<ConversationEvent, ConversationState> {
 
   // ── Search ─────────────────────────────────────────────────────────────
 
-  void _onSearch(SearchMessages event, Emitter<ConversationState> emit) {
+  int _searchRequestCounter = 0;
+
+  Future<void> _onSearch(
+    SearchMessages event,
+    Emitter<ConversationState> emit,
+  ) async {
     final current = state;
     if (current is! ConversationLoaded) return;
-    emit(current.copyWith(searchQuery: event.query));
+
+    final reqId = ++_searchRequestCounter;
+    final trimmed = event.query.trim();
+    if (trimmed.isEmpty) {
+      emit(
+        current.copyWith(
+          searchQuery: '',
+          searchMatchIds: const [],
+          activeSearchMatchIndex: 0,
+          clearHighlight: true,
+        ),
+      );
+      return;
+    }
+
+    final qLower = trimmed.toLowerCase();
+    final dbMatchIds = await repository.searchMessageIdsInThread(
+      current.threadId,
+      trimmed,
+    );
+    if (reqId != _searchRequestCounter || isClosed) return;
+
+    final latestState = state;
+    if (latestState is! ConversationLoaded) return;
+
+    // Include any in-memory messages not yet indexed in SQLite
+    final combinedIds = <int>[];
+    final seen = <int>{};
+    for (final m in latestState.messages) {
+      final matchesBody = m.body.toLowerCase().contains(qLower);
+      final matchesSubject =
+          m.subject != null && m.subject!.toLowerCase().contains(qLower);
+      if ((matchesBody || matchesSubject) && seen.add(m.id)) {
+        combinedIds.add(m.id);
+      }
+    }
+    for (final id in dbMatchIds) {
+      if (seen.add(id)) combinedIds.add(id);
+    }
+
+    var updatedMessages = latestState.messages;
+    var hasMore = latestState.hasMore;
+    final firstTarget = combinedIds.isNotEmpty ? combinedIds.first : null;
+    if (firstTarget != null &&
+        !updatedMessages.any((m) => m.id == firstTarget)) {
+      updatedMessages = await repository.getMessages(
+        latestState.threadId,
+        limit: 5000,
+        offset: 0,
+        forceSync: true,
+      );
+      if (reqId != _searchRequestCounter || isClosed) return;
+      hasMore = updatedMessages.length >= 5000;
+    }
+
+    emit(
+      latestState.copyWith(
+        messages: updatedMessages,
+        hasMore: hasMore,
+        searchQuery: trimmed,
+        searchMatchIds: combinedIds,
+        activeSearchMatchIndex: 0,
+        highlightMessageId: firstTarget,
+        scrollToMessageId: firstTarget,
+        clearHighlight: firstTarget == null,
+      ),
+    );
+  }
+
+  Future<void> _onStepSearchMatch(
+    StepSearchMatch event,
+    Emitter<ConversationState> emit,
+  ) async {
+    final current = state;
+    if (current is! ConversationLoaded) return;
+    final count = current.searchMatchIds.length;
+    if (count == 0) return;
+
+    final nextIndex =
+        ((current.activeSearchMatchIndex + event.delta) % count + count) %
+        count;
+    final targetId = current.searchMatchIds[nextIndex];
+
+    var updatedMessages = current.messages;
+    var hasMore = current.hasMore;
+    if (!updatedMessages.any((m) => m.id == targetId)) {
+      updatedMessages = await repository.getMessages(
+        current.threadId,
+        limit: 5000,
+        offset: 0,
+        forceSync: true,
+      );
+      if (isClosed) return;
+      hasMore = updatedMessages.length >= 5000;
+    }
+
+    emit(
+      current.copyWith(
+        messages: updatedMessages,
+        hasMore: hasMore,
+        activeSearchMatchIndex: nextIndex,
+        highlightMessageId: targetId,
+        scrollToMessageId: targetId,
+      ),
+    );
   }
 
   void _onClearSearch(ClearSearch event, Emitter<ConversationState> emit) {
+    _searchRequestCounter++;
     final current = state;
     if (current is! ConversationLoaded) return;
-    emit(current.copyWith(searchQuery: ''));
+    emit(
+      current.copyWith(
+        searchQuery: '',
+        searchMatchIds: const [],
+        activeSearchMatchIndex: 0,
+        clearHighlight: true,
+      ),
+    );
   }
 
   // ── Mark visible messages as read ──────────────────────────────────────

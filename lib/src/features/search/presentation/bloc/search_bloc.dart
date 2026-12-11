@@ -1,15 +1,18 @@
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:sms_manager/src/data/local/database_helper.dart';
-import 'package:sms_manager/src/data/models/sms_thread.dart';
 import 'package:sms_manager/src/services/smart_search_service.dart';
 
 import 'search_event.dart';
 import 'search_state.dart';
 
 class SearchBloc extends Bloc<SearchEvent, SearchState> {
+  int _requestCounter = 0;
+
   SearchBloc() : super(SearchInitial()) {
     on<PerformSearch>(_onPerformSearch);
-    on<ClearSearch>((_, emit) => emit(SearchInitial()));
+    on<ClearSearch>((_, emit) {
+      _requestCounter++;
+      emit(SearchInitial());
+    });
   }
 
   Future<void> _onPerformSearch(
@@ -17,82 +20,66 @@ class SearchBloc extends Bloc<SearchEvent, SearchState> {
     Emitter<SearchState> emit,
   ) async {
     if (event.query.trim().isEmpty && event.filters.isEmpty) {
+      _requestCounter++;
       emit(SearchInitial());
       return;
     }
 
+    final requestId = ++_requestCounter;
     emit(SearchLoading());
 
     try {
-      final messages = await SmartSearchService.instance.search(
+      final intent = SmartQueryParser.parse(event.query);
+      final hits = await SmartSearchService.instance.searchWithThreads(
         event.query,
         event.filters,
       );
 
-      final db = DatabaseHelper.instance;
-      final enriched = <SearchResultItem>[];
+      if (requestId != _requestCounter || isClosed) return;
 
-      for (final msg in messages) {
-        final thread =
-            await db.getThreadById(msg.threadId) ??
-            SmsThread(
-              id: msg.threadId,
-              address: msg.address,
-              snippet: msg.body,
-              date: msg.date,
-              read: msg.read,
-              unreadCount: 0,
-              messageCount: 1,
-              recipientIds: '',
-            );
+      final highlightTokens = _buildHighlightTokens(intent, event.filters);
+      final enriched = hits
+          .map(
+            (hit) => SearchResultItem(
+              hit.message,
+              hit.thread,
+              highlights: _computeHighlights(hit.message.body, highlightTokens),
+            ),
+          )
+          .toList();
 
-        enriched.add(
-          SearchResultItem(
-            msg,
-            thread,
-            highlights: _computeHighlights(msg.body, event.query),
-          ),
-        );
-      }
-
-      emit(SearchSuccess(enriched, query: event.query));
+      emit(SearchSuccess(enriched, query: event.query, intent: intent));
     } catch (e) {
+      if (requestId != _requestCounter || isClosed) return;
       emit(SearchFailure(e.toString()));
     }
   }
 
-  /// Returns a list of [start, end) character offset pairs within [body]
-  /// where any of the meaningful query tokens appear (case-insensitive).
-  static List<(int, int)> _computeHighlights(String body, String rawQuery) {
+  static Set<String> _buildHighlightTokens(
+    QueryIntent intent,
+    List<String> filters,
+  ) {
+    final tokens = <String>{
+      for (final t in intent.highlightTerms) t.toLowerCase(),
+    };
+    if (filters.contains('OTP')) {
+      tokens.addAll(['otp', 'code', 'pin']);
+    }
+    if (filters.contains('Finance')) {
+      tokens.addAll(['rs.', 'inr', 'upi', 'debited', 'credited', 'a/c']);
+    }
+    if (filters.contains('Has Link')) {
+      tokens.addAll(['http', 'bit.ly']);
+    }
+    return tokens.where((t) => t.length > 1).toSet();
+  }
+
+  /// Returns sorted, merged [start, end) character offsets within [body]
+  /// for all matched query/filter terms (case-insensitive).
+  static List<(int, int)> _computeHighlights(String body, Set<String> tokens) {
+    if (tokens.isEmpty || body.isEmpty) return const [];
     final bodyLower = body.toLowerCase();
     final spans = <(int, int)>[];
-
-    // Extract meaningful tokens (skip stop-words and very short tokens)
-    const stopWords = {
-      'is',
-      'in',
-      'at',
-      'on',
-      'to',
-      'by',
-      'an',
-      'of',
-      'for',
-      'the',
-      'a',
-      'from',
-      'not',
-      'or',
-      'and',
-    };
-    final tokens = rawQuery
-        .toLowerCase()
-        .split(RegExp(r'\s+'))
-        .where((t) => t.length > 1 && !stopWords.contains(t))
-        // Strip FTS wildcards / quotes
-        .map((t) => t.replaceAll(RegExp(r'[*"]+'), ''))
-        .where((t) => t.isNotEmpty)
-        .toSet();
 
     for (final token in tokens) {
       int start = 0;
@@ -104,7 +91,6 @@ class SearchBloc extends Bloc<SearchEvent, SearchState> {
       }
     }
 
-    // Sort and merge overlapping spans
     spans.sort((a, b) => a.$1.compareTo(b.$1));
     final merged = <(int, int)>[];
     for (final span in spans) {

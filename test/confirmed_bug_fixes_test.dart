@@ -141,5 +141,34 @@ void main() {
 
       expect(ConversationBloc.findFirstUnreadMessageId(messages), 20);
     });
+
+    test(
+      'SmartQueryParser extracts numeric substring terms and avoids FTS',
+      () {
+        final intent = SmartQueryParser.parse('9876');
+        expect(intent.numericTerms, ['9876']);
+        expect(intent.ftsQuery, isEmpty);
+      },
+    );
+
+    test('SmartQueryParser uses word boundaries for brand aliases', () {
+      final videoIntent = SmartQueryParser.parse('video call');
+      expect(videoIntent.senderHints, isEmpty);
+
+      final flipkartIntent = SmartQueryParser.parse('flipkart order');
+      expect(flipkartIntent.senderHints, ['FLIPKT', 'FKISKU']);
+      expect(flipkartIntent.ftsQuery, 'order*');
+    });
+
+    test('SmartQueryParser computes calendar boundaries for last month', () {
+      final intent = SmartQueryParser.parse('last month');
+      final now = DateTime.now();
+      final expectedStart = DateTime(now.year, now.month - 1, 1);
+      final expectedEnd = DateTime(now.year, now.month, 0, 23, 59, 59, 999);
+
+      expect(intent.dateLabel, 'Last month');
+      expect(intent.startTime, expectedStart.millisecondsSinceEpoch);
+      expect(intent.endTime, expectedEnd.millisecondsSinceEpoch);
+    });
   });
 }

@@ -21,7 +21,7 @@ class DatabaseHelper {
 
     return await openDatabase(
       path,
-      version: 3,
+      version: 4,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
     );
@@ -72,6 +72,24 @@ END;
         "ALTER TABLE messages ADD COLUMN attachmentsJson TEXT NOT NULL DEFAULT '';",
       );
     }
+    if (oldVersion < 4) {
+      await _createIndexes(db);
+    }
+  }
+
+  Future<void> _createIndexes(Database db) async {
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_messages_thread_date ON messages(threadId, date DESC);',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(date DESC);',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_messages_starred ON messages(isStarred);',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_threads_date ON threads(date DESC);',
+    );
   }
 
   Future<void> _createDB(Database db, int version) async {
@@ -141,6 +159,8 @@ CREATE TRIGGER messages_au AFTER UPDATE ON messages BEGIN
   INSERT INTO messages_fts(docid, body, address) VALUES (new.id, new.body, new.address);
 END;
 ''');
+
+    await _createIndexes(db);
   }
 
   // ── Threads ──────────────────────────────────────────────────────────────
@@ -351,6 +371,21 @@ END;
       offset: offset,
     );
     return maps.map((m) => SmsMessage.fromMap(m)).toList();
+  }
+
+  Future<List<int>> searchMessageIdsInThread(int threadId, String query) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return const [];
+    final db = await database;
+    final pattern = '%$trimmed%';
+    final rows = await db.query(
+      'messages',
+      columns: ['id'],
+      where: 'threadId = ? AND (body LIKE ? OR subject LIKE ?)',
+      whereArgs: [threadId, pattern, pattern],
+      orderBy: 'date DESC',
+    );
+    return rows.map((r) => (r['id'] as num).toInt()).toList();
   }
 
   Future<int> getMessageCount(int threadId) async {

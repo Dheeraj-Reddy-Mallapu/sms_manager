@@ -420,4 +420,8 @@ class SmsRepository {
     await NativeSmsService.deleteThread(threadId);
     await _db.deleteThread(threadId);
   }
+
+  Future<List<int>> searchMessageIdsInThread(int threadId, String query) async {
+    return await _db.searchMessageIdsInThread(threadId, query);
+  }
 }

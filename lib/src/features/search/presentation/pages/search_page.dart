@@ -1,14 +1,16 @@
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sms_manager/src/core/routing/app_router.dart';
 import 'package:sms_manager/src/core/utils/date_formatter.dart';
 import 'package:sms_manager/src/core/widgets/smart_avatar.dart';
 import 'package:sms_manager/src/features/search/presentation/bloc/search_bloc.dart';
 import 'package:sms_manager/src/features/search/presentation/bloc/search_event.dart';
 import 'package:sms_manager/src/features/search/presentation/bloc/search_state.dart';
+import 'package:sms_manager/src/services/smart_search_service.dart';
 
 class SearchPage extends StatefulWidget {
   const SearchPage({super.key});
@@ -18,24 +20,35 @@ class SearchPage extends StatefulWidget {
 }
 
 class _SearchPageState extends State<SearchPage> {
+  static const _keyRecentSearches = 'recent_searches_v1';
+
   final TextEditingController _searchController = TextEditingController();
   final List<String> _selectedFilters = [];
+  List<String> _recentSearches = [];
   Timer? _debounce;
 
-  String _sortBy = 'Relevance'; // or 'Date'
-
-  final List<String> _filters = [
+  static const List<String> _filters = [
     'Unread',
     'Starred',
     'OTP',
     'Has Link',
     'Finance',
+    'MMS',
+  ];
+
+  static const List<String> _exampleQueries = [
+    'OTP today',
+    'From HDFC',
+    'Last month',
+    'UPI',
+    'Starred',
   ];
 
   @override
   void initState() {
     super.initState();
     _searchController.addListener(_onSearchChanged);
+    _loadRecentSearches();
   }
 
   @override
@@ -46,21 +59,64 @@ class _SearchPageState extends State<SearchPage> {
     super.dispose();
   }
 
+  Future<void> _loadRecentSearches() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getStringList(_keyRecentSearches) ?? [];
+    if (mounted) {
+      setState(() => _recentSearches = saved);
+    }
+  }
+
+  Future<void> _saveRecentSearch(String query) async {
+    final trimmed = query.trim();
+    if (trimmed.length < 2) return;
+    final updated = [
+      trimmed,
+      ..._recentSearches.where((q) => q.toLowerCase() != trimmed.toLowerCase()),
+    ].take(8).toList();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_keyRecentSearches, updated);
+    if (mounted) {
+      setState(() => _recentSearches = updated);
+    }
+  }
+
+  Future<void> _clearRecentSearches() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_keyRecentSearches);
+    if (mounted) {
+      setState(() => _recentSearches = []);
+    }
+  }
+
   void _onSearchChanged() {
     if (_debounce?.isActive ?? false) _debounce!.cancel();
-    _debounce = Timer(const Duration(milliseconds: 500), () {
+    _debounce = Timer(const Duration(milliseconds: 250), () {
       _submitSearch(_searchController.text);
     });
   }
 
-  void _submitSearch(String query) {
-    if (query.trim().isNotEmpty || _selectedFilters.isNotEmpty) {
+  void _submitSearch(String query, {bool saveRecent = false}) {
+    final trimmed = query.trim();
+    if (trimmed.isNotEmpty || _selectedFilters.isNotEmpty) {
+      if (saveRecent && trimmed.isNotEmpty) {
+        _saveRecentSearch(trimmed);
+      }
       context.read<SearchBloc>().add(
-        PerformSearch(query.trim(), filters: List.from(_selectedFilters)),
+        PerformSearch(trimmed, filters: List.from(_selectedFilters)),
       );
     } else {
       context.read<SearchBloc>().add(ClearSearch());
     }
+  }
+
+  void _applyQueryText(String query) {
+    _debounce?.cancel();
+    _searchController.text = query;
+    _searchController.selection = TextSelection.fromPosition(
+      TextPosition(offset: query.length),
+    );
+    _submitSearch(query, saveRecent: true);
   }
 
   @override
@@ -74,12 +130,12 @@ class _SearchPageState extends State<SearchPage> {
         child: Column(
           children: [
             _buildSearchBar(context, colorScheme),
-            _buildFiltersAndSort(colorScheme),
+            _buildFilters(colorScheme),
             Expanded(
               child: BlocBuilder<SearchBloc, SearchState>(
                 builder: (context, state) {
                   return AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 300),
+                    duration: const Duration(milliseconds: 220),
                     child: _buildBodyContent(state, colorScheme, textTheme),
                   );
                 },
@@ -111,7 +167,7 @@ class _SearchPageState extends State<SearchPage> {
               autofocus: true,
               style: TextStyle(color: colorScheme.onSurface, fontSize: 16),
               decoration: InputDecoration(
-                hintText: 'Try "hdfc last month" or "otp yesterday"',
+                hintText: 'Name, number, "hdfc last month", "9876"...',
                 hintStyle: TextStyle(
                   color: colorScheme.onSurfaceVariant.withAlpha(150),
                 ),
@@ -119,7 +175,7 @@ class _SearchPageState extends State<SearchPage> {
                 isDense: true,
               ),
               textInputAction: TextInputAction.search,
-              onSubmitted: _submitSearch,
+              onSubmitted: (q) => _submitSearch(q, saveRecent: true),
             ),
           ),
           ValueListenableBuilder<TextEditingValue>(
@@ -134,7 +190,7 @@ class _SearchPageState extends State<SearchPage> {
                   },
                 );
               }
-              return const SizedBox(width: 48); // placeholder for symmetry
+              return const SizedBox(width: 48);
             },
           ),
         ],
@@ -142,86 +198,44 @@ class _SearchPageState extends State<SearchPage> {
     );
   }
 
-  Widget _buildFiltersAndSort(ColorScheme colorScheme) {
+  Widget _buildFilters(ColorScheme colorScheme) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4.0),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 16.0),
         child: Row(
-          children: [
-            // Sort Dropdown
-            Container(
-              height: 32,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(
-                border: Border.all(color: colorScheme.outlineVariant),
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: DropdownButtonHideUnderline(
-                child: DropdownButton<String>(
-                  value: _sortBy,
-                  icon: Icon(
-                    Icons.sort,
-                    size: 16,
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-                  style: TextStyle(
-                    color: colorScheme.onSurfaceVariant,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                  ),
-                  items: const [
-                    DropdownMenuItem(
-                      value: 'Relevance',
-                      child: Text('Relevance'),
-                    ),
-                    DropdownMenuItem(value: 'Date', child: Text('Date')),
-                  ],
-                  onChanged: (val) {
-                    if (val != null) {
-                      setState(() => _sortBy = val);
+          children: _filters.map((filter) {
+            final isSelected = _selectedFilters.contains(filter);
+            return Padding(
+              padding: const EdgeInsets.only(right: 8.0),
+              child: FilterChip(
+                label: Text(filter, style: const TextStyle(fontSize: 13)),
+                selected: isSelected,
+                onSelected: (selected) {
+                  setState(() {
+                    if (selected) {
+                      _selectedFilters.add(filter);
+                    } else {
+                      _selectedFilters.remove(filter);
                     }
-                  },
-                ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Container(width: 1, height: 20, color: colorScheme.outlineVariant),
-            const SizedBox(width: 12),
-            // Chips
-            ..._filters.map((filter) {
-              final isSelected = _selectedFilters.contains(filter);
-              return Padding(
-                padding: const EdgeInsets.only(right: 8.0),
-                child: FilterChip(
-                  label: Text(filter, style: const TextStyle(fontSize: 13)),
-                  selected: isSelected,
-                  onSelected: (selected) {
-                    setState(() {
-                      if (selected) {
-                        _selectedFilters.add(filter);
-                      } else {
-                        _selectedFilters.remove(filter);
-                      }
-                    });
-                    _submitSearch(_searchController.text);
-                  },
-                  backgroundColor: colorScheme.surface,
-                  selectedColor: colorScheme.primaryContainer,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    side: BorderSide(
-                      color: isSelected
-                          ? colorScheme.primary
-                          : colorScheme.outlineVariant,
-                    ),
+                  });
+                  _submitSearch(_searchController.text);
+                },
+                backgroundColor: colorScheme.surface,
+                selectedColor: colorScheme.primaryContainer,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  side: BorderSide(
+                    color: isSelected
+                        ? colorScheme.primary
+                        : colorScheme.outlineVariant,
                   ),
-                  showCheckmark: false,
                 ),
-              );
-            }),
-          ],
+                showCheckmark: false,
+              ),
+            );
+          }).toList(),
         ),
       ),
     );
@@ -233,13 +247,7 @@ class _SearchPageState extends State<SearchPage> {
     TextTheme textTheme,
   ) {
     if (state is SearchInitial) {
-      return _buildEmptyState(
-        icon: Icons.auto_awesome,
-        message: 'Search smarter.',
-        submessage:
-            'Find messages instantly using keywords or semantic AI matching.',
-        colorScheme: colorScheme,
-      );
+      return _buildInitialDiscoveryView(colorScheme, textTheme);
     } else if (state is SearchLoading) {
       return _buildSkeletonLoader(colorScheme);
     } else if (state is SearchFailure) {
@@ -250,7 +258,7 @@ class _SearchPageState extends State<SearchPage> {
         colorScheme: colorScheme,
       );
     } else if (state is SearchSuccess) {
-      var results = state.results;
+      final results = state.results;
       if (results.isEmpty) {
         return _buildEmptyState(
           icon: Icons.search_off,
@@ -260,90 +268,259 @@ class _SearchPageState extends State<SearchPage> {
         );
       }
 
-      if (_sortBy == 'Date') {
-        results = List.from(results)
-          ..sort((a, b) => b.message.date.compareTo(a.message.date));
-      }
+      final intentPills = _buildIntentPills(state.intent, colorScheme);
+      final countLabel = results.length >= 150
+          ? 'Showing top 150 results'
+          : '${results.length} result${results.length == 1 ? '' : 's'}';
 
-      return ListView.builder(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        itemCount: results.length,
-        itemBuilder: (context, index) {
-          final item = results[index];
-          final msg = item.message;
-          final thread = item.thread;
-
-          return Card(
-            elevation: 0,
-            margin: const EdgeInsets.only(bottom: 8),
-            color: colorScheme.surfaceContainerLowest,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-              side: BorderSide(color: colorScheme.surfaceContainerHighest),
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 6, 16, 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  countLabel,
+                  style: textTheme.labelMedium?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                if (intentPills.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Wrap(spacing: 6, runSpacing: 4, children: intentPills),
+                ],
+              ],
             ),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(16),
-              onTap: () {
-                AppRoutes.toConversation(
-                  context,
-                  thread,
-                  highlightMessageId: msg.id,
-                );
-              },
-              child: Padding(
-                padding: const EdgeInsets.all(12.0),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    SmartAvatar(thread: thread, radius: 20),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
+          ),
+          Expanded(
+            child: ListView.builder(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              itemCount: results.length,
+              itemBuilder: (context, index) {
+                final item = results[index];
+                final msg = item.message;
+                final thread = item.thread;
+
+                return Card(
+                  elevation: 0,
+                  margin: const EdgeInsets.only(bottom: 8),
+                  color: colorScheme.surfaceContainerLowest,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                    side: BorderSide(
+                      color: colorScheme.surfaceContainerHighest,
+                    ),
+                  ),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(16),
+                    onTap: () {
+                      if (_searchController.text.trim().isNotEmpty) {
+                        _saveRecentSearch(_searchController.text);
+                      }
+                      AppRoutes.toConversation(
+                        context,
+                        thread,
+                        highlightMessageId: msg.id,
+                      );
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.all(12.0),
+                      child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  thread.contactName ?? msg.address,
-                                  style: textTheme.titleSmall?.copyWith(
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                          SmartAvatar(thread: thread, radius: 20),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        (thread.contactName?.isNotEmpty == true)
+                                            ? thread.contactName!
+                                            : msg.address,
+                                        style: textTheme.titleSmall?.copyWith(
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      DateFormatter.formatShortDate(msg.date),
+                                      style: textTheme.bodySmall?.copyWith(
+                                        color: colorScheme.primary,
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                DateFormatter.formatShortDate(msg.date),
-                                style: textTheme.bodySmall?.copyWith(
-                                  color: colorScheme.primary,
+                                const SizedBox(height: 4),
+                                _buildHighlightedSnippet(
+                                  body: msg.body.isNotEmpty
+                                      ? msg.body
+                                      : (msg.isMms ? '[MMS]' : ''),
+                                  highlights: item.highlights,
+                                  textTheme: textTheme,
+                                  colorScheme: colorScheme,
                                 ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 4),
-                          _buildHighlightedSnippet(
-                            body: msg.body,
-                            highlights: item.highlights,
-                            textTheme: textTheme,
-                            colorScheme: colorScheme,
+                              ],
+                            ),
                           ),
                         ],
                       ),
                     ),
-                  ],
-                ),
-              ),
+                  ),
+                );
+              },
             ),
-          );
-        },
+          ),
+        ],
       );
     }
     return const SizedBox();
   }
 
-  /// Renders [body] with [highlights] bolded using RichText.
+  List<Widget> _buildIntentPills(QueryIntent? intent, ColorScheme colorScheme) {
+    if (intent == null) return const [];
+    final labels = <String>[];
+    if (intent.dateLabel != null) {
+      labels.add('Date: ${intent.dateLabel}');
+    }
+    if (intent.senderHints.isNotEmpty) {
+      labels.add('Sender: ${intent.senderHints.first}');
+    }
+    if (intent.onlyUnread) {
+      labels.add('Unread');
+    }
+    if (intent.onlyStarred) {
+      labels.add('Starred');
+    }
+    if (intent.notTerm != null) {
+      labels.add('Exclude: ${intent.notTerm}');
+    }
+
+    return labels
+        .map(
+          (label) => Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: colorScheme.secondaryContainer,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: colorScheme.onSecondaryContainer,
+              ),
+            ),
+          ),
+        )
+        .toList();
+  }
+
+  Widget _buildInitialDiscoveryView(
+    ColorScheme colorScheme,
+    TextTheme textTheme,
+  ) {
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+      children: [
+        if (_recentSearches.isNotEmpty) ...[
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Recent searches',
+                style: textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.bold,
+                  color: colorScheme.onSurface,
+                ),
+              ),
+              TextButton(
+                onPressed: _clearRecentSearches,
+                child: const Text('Clear'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: _recentSearches
+                .map(
+                  (q) => ActionChip(
+                    avatar: const Icon(Icons.history, size: 16),
+                    label: Text(q),
+                    onPressed: () => _applyQueryText(q),
+                  ),
+                )
+                .toList(),
+          ),
+          const SizedBox(height: 24),
+        ],
+        Text(
+          'Try searching',
+          style: textTheme.titleSmall?.copyWith(
+            fontWeight: FontWeight.bold,
+            color: colorScheme.primary,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: _exampleQueries
+              .map(
+                (q) => ActionChip(
+                  avatar: const Icon(Icons.bolt_rounded, size: 16),
+                  label: Text(q),
+                  onPressed: () => _applyQueryText(q),
+                ),
+              )
+              .toList(),
+        ),
+        const SizedBox(height: 32),
+        Center(
+          child: Column(
+            children: [
+              Icon(
+                Icons.manage_search_rounded,
+                size: 56,
+                color: colorScheme.primaryContainer,
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Fast on-device search',
+                style: textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.bold,
+                  color: colorScheme.onSurface,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Search by contact name, partial phone number, keywords, or dates like "last month" and "yesterday".',
+                style: textTheme.bodySmall?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                ),
+                textAlign: TextAlign.center,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Renders [body] with [highlights] bolded, centering a contextual window
+  /// around the first match when the match occurs deep in a long message.
   Widget _buildHighlightedSnippet({
     required String body,
     required List<(int, int)> highlights,
@@ -356,6 +533,7 @@ class _SearchPageState extends State<SearchPage> {
     final bold = base?.copyWith(
       fontWeight: FontWeight.bold,
       color: colorScheme.onSurface,
+      backgroundColor: colorScheme.primaryContainer.withAlpha(140),
     );
 
     if (highlights.isEmpty) {
@@ -367,19 +545,51 @@ class _SearchPageState extends State<SearchPage> {
       );
     }
 
-    final spans = <TextSpan>[];
-    int cursor = 0;
-    for (final (start, end) in highlights) {
-      if (start > cursor) {
-        spans.add(TextSpan(text: body.substring(cursor, start), style: base));
+    int windowOffset = 0;
+    String displayBody = body;
+    final firstStart = highlights.first.$1;
+    if (firstStart > 50) {
+      var cut = firstStart - 30;
+      final spaceIdx = body.indexOf(' ', cut);
+      if (spaceIdx != -1 && spaceIdx < firstStart - 4) {
+        cut = spaceIdx + 1;
       }
-      if (end <= body.length) {
-        spans.add(TextSpan(text: body.substring(start, end), style: bold));
-      }
-      cursor = end;
+      windowOffset = cut;
+      displayBody = body.substring(cut);
     }
-    if (cursor < body.length) {
-      spans.add(TextSpan(text: body.substring(cursor), style: base));
+
+    final spans = <TextSpan>[];
+    if (windowOffset > 0) {
+      spans.add(TextSpan(text: '…', style: base));
+    }
+
+    int cursor = 0;
+    for (final (rawStart, rawEnd) in highlights) {
+      final start = rawStart - windowOffset;
+      final end = rawEnd - windowOffset;
+      if (end <= 0) continue;
+      final clampedStart = start.clamp(0, displayBody.length);
+      final clampedEnd = end.clamp(0, displayBody.length);
+      if (clampedStart > cursor) {
+        spans.add(
+          TextSpan(
+            text: displayBody.substring(cursor, clampedStart),
+            style: base,
+          ),
+        );
+      }
+      if (clampedEnd > clampedStart) {
+        spans.add(
+          TextSpan(
+            text: displayBody.substring(clampedStart, clampedEnd),
+            style: bold,
+          ),
+        );
+      }
+      cursor = clampedEnd;
+    }
+    if (cursor < displayBody.length) {
+      spans.add(TextSpan(text: displayBody.substring(cursor), style: base));
     }
 
     return RichText(

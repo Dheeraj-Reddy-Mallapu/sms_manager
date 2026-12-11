@@ -45,10 +45,13 @@ class ConversationPage extends StatefulWidget {
 
 class _ConversationPageState extends State<ConversationPage> {
   final _scrollController = ScrollController();
+  final _searchTextController = TextEditingController();
   final Map<int, GlobalKey> _messageKeys = {};
   bool _showScrollToBottom = false;
   bool _isSearching = false;
-  bool _didHighlight = false;
+  int? _lastScrolledTargetId;
+  int? _lastSearchMatchIndex;
+  Timer? _searchDebounce;
   int _highlightPulseVersion = 0;
 
   // For read-tracking: set of message IDs currently visible
@@ -80,6 +83,8 @@ class _ConversationPageState extends State<ConversationPage> {
   @override
   void dispose() {
     NativeSmsService.setActiveThread(null);
+    _searchDebounce?.cancel();
+    _searchTextController.dispose();
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     if (_readDebounce != null && _readDebounce!.isActive) {
@@ -250,10 +255,17 @@ class _ConversationPageState extends State<ConversationPage> {
             );
           }
 
-          // Scroll to highlighted message ONLY if it exists in the current state
-          if (state.scrollToMessageId != null && !_didHighlight) {
-            if (state.messages.any((m) => m.id == state.scrollToMessageId)) {
-              _didHighlight = true;
+          // Scroll to highlighted message (search result, unread target, or match step)
+          if (state.scrollToMessageId != null) {
+            final targetChanged =
+                state.scrollToMessageId != _lastScrolledTargetId;
+            final stepChanged =
+                state.searchQuery.isNotEmpty &&
+                state.activeSearchMatchIndex != _lastSearchMatchIndex;
+            if ((targetChanged || stepChanged) &&
+                state.messages.any((m) => m.id == state.scrollToMessageId)) {
+              _lastScrolledTargetId = state.scrollToMessageId;
+              _lastSearchMatchIndex = state.activeSearchMatchIndex;
               _scrollToHighlight(state.scrollToMessageId!);
             }
           }
@@ -299,6 +311,25 @@ class _ConversationPageState extends State<ConversationPage> {
             behavior: HitTestBehavior.translucent,
             child: Column(
               children: [
+                if (_isSearching &&
+                    state is ConversationLoaded &&
+                    state.searchQuery.isNotEmpty &&
+                    state.searchMatchIds.isEmpty)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 8,
+                    ),
+                    color: colorScheme.surfaceContainerHighest,
+                    child: Text(
+                      'No matching messages in this conversation',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
                 Expanded(
                   child: Stack(
                     children: [
@@ -391,7 +422,7 @@ class _ConversationPageState extends State<ConversationPage> {
       return _buildMultiSelectAppBar(context, state, colorScheme);
     }
     if (_isSearching) {
-      return _buildSearchAppBar(context, colorScheme);
+      return _buildSearchAppBar(context, state, colorScheme);
     }
     return _buildNormalAppBar(
       context,
@@ -484,25 +515,82 @@ class _ConversationPageState extends State<ConversationPage> {
     );
   }
 
-  AppBar _buildSearchAppBar(BuildContext context, ColorScheme colorScheme) {
+  AppBar _buildSearchAppBar(
+    BuildContext context,
+    ConversationState state,
+    ColorScheme colorScheme,
+  ) {
+    final loaded = state is ConversationLoaded ? state : null;
+    final hasQuery = loaded != null && loaded.searchQuery.isNotEmpty;
+    final matchCount = loaded?.searchMatchIds.length ?? 0;
+    final currentPos = matchCount > 0
+        ? (loaded!.activeSearchMatchIndex + 1)
+        : 0;
+
     return AppBar(
       backgroundColor: colorScheme.surface,
       leading: IconButton(
         icon: const Icon(Icons.close),
         onPressed: () {
+          _searchDebounce?.cancel();
+          _searchTextController.clear();
+          _lastScrolledTargetId = null;
+          _lastSearchMatchIndex = null;
           setState(() => _isSearching = false);
           context.read<ConversationBloc>().add(const ClearSearch());
         },
       ),
       title: TextField(
+        controller: _searchTextController,
         autofocus: true,
         decoration: const InputDecoration(
-          hintText: 'Search messages…',
+          hintText: 'Search in conversation…',
           border: InputBorder.none,
         ),
-        onChanged: (q) =>
-            context.read<ConversationBloc>().add(SearchMessages(q)),
+        onChanged: (q) {
+          _searchDebounce?.cancel();
+          _searchDebounce = Timer(const Duration(milliseconds: 220), () {
+            if (mounted) {
+              context.read<ConversationBloc>().add(SearchMessages(q));
+            }
+          });
+        },
       ),
+      actions: [
+        if (hasQuery) ...[
+          Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Text(
+                '$currentPos/$matchCount',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.keyboard_arrow_up_rounded),
+            tooltip: 'Older match',
+            onPressed: matchCount > 0
+                ? () => context.read<ConversationBloc>().add(
+                    const StepSearchMatch(1),
+                  )
+                : null,
+          ),
+          IconButton(
+            icon: const Icon(Icons.keyboard_arrow_down_rounded),
+            tooltip: 'Newer match',
+            onPressed: matchCount > 0
+                ? () => context.read<ConversationBloc>().add(
+                    const StepSearchMatch(-1),
+                  )
+                : null,
+          ),
+        ],
+      ],
     );
   }
 

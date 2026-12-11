@@ -333,9 +333,12 @@ class ConversationBloc extends Bloc<ConversationEvent, ConversationState> {
     }, onError: (_) {});
 
     try {
-      final limit =
-          (event.highlightMessageId != null || event.targetDate != null)
+      final hasExplicitTarget =
+          event.highlightMessageId != null || event.targetDate != null;
+      final limit = hasExplicitTarget
           ? 5000
+          : (thread != null && thread.unreadCount > 0)
+          ? (thread.unreadCount + 20).clamp(_pageSize, 5000)
           : _pageSize;
 
       final cached = await repository.getMessages(
@@ -344,17 +347,10 @@ class ConversationBloc extends Bloc<ConversationEvent, ConversationState> {
         offset: 0,
       );
 
-      int? effectiveHighlightId = event.highlightMessageId;
-      int? effectiveScrollId = event.highlightMessageId;
-
-      if (effectiveScrollId == null && event.targetDate != null) {
-        try {
-          final targetMsg = cached.firstWhere(
-            (m) => m.date == event.targetDate,
-          );
-          effectiveScrollId = targetMsg.id;
-        } catch (_) {}
-      }
+      var (effectiveHighlightId, effectiveScrollId) = _resolveTargetIds(
+        cached,
+        event,
+      );
 
       // Fetch SIM info early so both cache and fresh emissions have the same ComposeBar height
       final simInfoList = await repository.getSimInfo();
@@ -390,6 +386,14 @@ class ConversationBloc extends Bloc<ConversationEvent, ConversationState> {
         forceSync: true,
       );
 
+      // If cache was empty or stale, resolve target from fresh native messages
+      if (effectiveScrollId == null) {
+        (effectiveHighlightId, effectiveScrollId) = _resolveTargetIds(
+          fresh,
+          event,
+        );
+      }
+
       if (!isClosed) {
         emit(
           ConversationLoaded(
@@ -409,6 +413,34 @@ class ConversationBloc extends Bloc<ConversationEvent, ConversationState> {
     } catch (e) {
       emit(ConversationError('Failed to load: $e'));
     }
+  }
+
+  /// Finds the oldest unread incoming message ID in a DESC-sorted list.
+  static int? findFirstUnreadMessageId(List<SmsMessage> messages) {
+    for (int i = messages.length - 1; i >= 0; i--) {
+      final m = messages[i];
+      if (!m.read && !m.isOutgoing) return m.id;
+    }
+    return null;
+  }
+
+  (int?, int?) _resolveTargetIds(
+    List<SmsMessage> messages,
+    LoadMessages event,
+  ) {
+    if (event.highlightMessageId != null) {
+      return (event.highlightMessageId, event.highlightMessageId);
+    }
+    if (event.targetDate != null) {
+      for (final m in messages) {
+        if (m.date == event.targetDate) {
+          return (m.id, m.id);
+        }
+      }
+      return (null, null);
+    }
+    final firstUnreadId = findFirstUnreadMessageId(messages);
+    return (firstUnreadId, firstUnreadId);
   }
 
   // ── Load older messages (scroll up) ───────────────────────────────────

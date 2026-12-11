@@ -241,23 +241,21 @@ class _ConversationPageState extends State<ConversationPage> {
           ScaffoldMessenger.of(context)
               .showSnackBar(SnackBar(content: Text(state.message)));
         } else if (state is ConversationLoaded) {
-          // Trigger read marking immediately for small conversations that don't scroll
+          // Trigger read marking after initial scroll settles
           if (state.messages.any((m) => !m.read && !m.isOutgoing)) {
             _readDebounce?.cancel();
             _readDebounce = Timer(
-              const Duration(milliseconds: 400),
+              const Duration(milliseconds: 800),
               _markVisibleRead,
             );
           }
 
-          // Scroll to highlighted message ONLY if it exists in the current state (prevents premature scrolling on small cache loads)
+          // Scroll to highlighted message ONLY if it exists in the current state
           if (state.scrollToMessageId != null && !_didHighlight) {
             if (state.messages.any((m) => m.id == state.scrollToMessageId)) {
               _didHighlight = true;
               _scrollToHighlight(state.scrollToMessageId!);
             }
-          } else if (state.scrollToMessageId == null && !_didHighlight) {
-            _didHighlight = true;
           }
         }
       },

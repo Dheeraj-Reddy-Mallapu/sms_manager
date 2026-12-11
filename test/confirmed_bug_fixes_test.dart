@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sms_manager/src/core/utils/date_formatter.dart';
 import 'package:sms_manager/src/data/models/sms_message.dart';
+import 'package:sms_manager/src/features/conversation/presentation/bloc/conversation_bloc.dart';
 import 'package:sms_manager/src/services/smart_search_service.dart';
 
 void main() {
@@ -94,6 +95,51 @@ void main() {
       final map = msg.toMap();
       final decoded = SmsMessage.fromMap(map);
       expect(decoded, msg);
+    });
+  });
+
+  group('ConversationBloc unread target selection', () {
+    test('picks the oldest unread incoming message in DESC order', () {
+      const messages = [
+        SmsMessage(
+          id: 30,
+          threadId: 1,
+          address: '+911234567890',
+          body: 'Newest unread',
+          date: 3000,
+          read: false,
+          type: 1,
+        ),
+        SmsMessage(
+          id: 20,
+          threadId: 1,
+          address: '+911234567890',
+          body: 'First unread',
+          date: 2000,
+          read: false,
+          type: 1,
+        ),
+        SmsMessage(
+          id: 15,
+          threadId: 1,
+          address: '+911234567890',
+          body: 'Outgoing unread-flag ignored',
+          date: 1500,
+          read: false,
+          type: 2,
+        ),
+        SmsMessage(
+          id: 10,
+          threadId: 1,
+          address: '+911234567890',
+          body: 'Older read',
+          date: 1000,
+          read: true,
+          type: 1,
+        ),
+      ];
+
+      expect(ConversationBloc.findFirstUnreadMessageId(messages), 20);
     });
   });
 }

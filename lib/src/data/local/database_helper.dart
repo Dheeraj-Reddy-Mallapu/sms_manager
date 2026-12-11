@@ -232,6 +232,16 @@ END;
     return maps.map((m) => SmsThread.fromMap(m)).toList();
   }
 
+  Future<List<int>> getDraftThreadIds() async {
+    final db = await database;
+    final rows = await db.query(
+      'threads',
+      columns: ['id'],
+      where: "snippet LIKE '[Draft] %'",
+    );
+    return rows.map((r) => (r['id'] as num).toInt()).toList();
+  }
+
   Future<SmsThread?> getThreadById(int threadId) async {
     final db = await database;
     final maps = await db.query(

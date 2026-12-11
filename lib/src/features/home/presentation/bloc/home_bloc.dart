@@ -43,10 +43,13 @@ class IncomingSmsReceived extends HomeEvent {
   List<Object?> get props => [data];
 }
 
-/// Lightweight refresh from SQLite cache only — no native call.
-/// Dispatched e.g. when returning from ConversationPage (to pick up read state).
+/// Refreshes thread summary from SQLite (and native for a closed conversation thread).
+/// Dispatched e.g. when returning from ConversationPage (read state, cleared drafts).
 class RefreshReadState extends HomeEvent {
-  const RefreshReadState();
+  final int? threadId;
+  const RefreshReadState({this.threadId});
+  @override
+  List<Object?> get props => [threadId];
 }
 
 class ToggleSelectionMode extends HomeEvent {
@@ -186,10 +189,11 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
       return;
     }
     _lastSystemChange = now;
-    // System DB changed (e.g., incoming SMS or deleted externally).
-    // Do a quick smart sync to catch new messages, then reload UI.
-    await repository.smartSync(maxLimit: 1000, chunkSize: 50);
-    final cached = await repository.getThreads(limit: 10000, forceSync: false);
+    // System DB changed (e.g., incoming SMS, draft cleared, or deleted externally).
+    // Do a smart sync + reconcile any draft threads, then reload UI.
+    await repository.smartSync(maxLimit: 20000, chunkSize: 500);
+    await repository.reconcileDraftThreads();
+    final cached = await repository.getThreads(limit: 20000, forceSync: false);
     add(BackgroundRefreshCompleted(cached));
   }
 
@@ -210,7 +214,7 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
     try {
       // 1. Instantly load all from SQLite (fast local cache)
       final cached = await repository.getThreads(
-        limit: 10000,
+        limit: 20000,
         forceSync: false,
       );
 
@@ -229,15 +233,15 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
         // Full sync for manual refreshes / post-restore reconciliation
         await repository.smartSync(forceFull: true);
         final allThreads = await repository.getThreads(
-          limit: 10000,
+          limit: 20000,
           forceSync: false,
         );
         add(BackgroundRefreshCompleted(allThreads));
       } else {
         // Normal app launch: do smart paginated sync
         final stream = repository.syncThreadsPaginated(
-          maxLimit: 10000,
-          chunkSize: 50,
+          maxLimit: 20000,
+          chunkSize: 500,
         );
         await for (final updatedThreads in stream) {
           if (isClosed) break;
@@ -285,7 +289,8 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
     }
   }
 
-  /// Fast SQLite-only refresh — no native call, near-instant.
+  /// Refreshes the closed conversation's thread summary (read state, cleared drafts)
+  /// and reloads threads from SQLite.
   Future<void> _onRefreshReadState(
     RefreshReadState event,
     Emitter<HomeState> emit,
@@ -293,10 +298,14 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
     final current = state;
     if (current is! HomeLoaded) return;
     try {
-      // Small delay to allow ConversationBloc's async DB write to complete
-      await Future.delayed(const Duration(milliseconds: 150));
+      // Allow ComposeBar.dispose / ConversationBloc writes to settle in Telephony & SQLite
+      await Future.delayed(const Duration(milliseconds: 250));
+      if (event.threadId != null) {
+        await repository.refreshThread(event.threadId!);
+      }
+      await repository.reconcileDraftThreads();
       final updated = await repository.getThreads(
-        limit: 10000,
+        limit: 20000,
         forceSync: false,
       );
       emit(current.copyWith(threads: updated, isRefreshing: false));
@@ -308,7 +317,7 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
     Emitter<HomeState> emit,
   ) async {
     await repository.upsertThreadFromIncomingSms(event.data);
-    final threads = await repository.getThreads(limit: 10000);
+    final threads = await repository.getThreads(limit: 20000);
     final current = state;
     if (current is HomeLoaded) {
       emit(current.copyWith(threads: threads));

@@ -172,13 +172,30 @@ class MainActivity : FlutterActivity() {
 
                     "fetchThreadsSince" -> {
                         val timestamp = call.argument<Any>("timestamp")?.toString()?.toLongOrNull() ?: 0L
-                        val limit     = call.argument<Any>("limit")?.toString()?.toIntOrNull()  ?: 1000
+                        val limit     = call.argument<Any>("limit")?.toString()?.toIntOrNull()  ?: 10000
                         Thread {
                             try {
                                 val threads = SmsFetcher.fetchThreadsSince(this, timestamp, limit)
                                 runOnUiThread { result.success(threads) }
                             } catch (e: Exception) {
                                 Log.e(TAG, "fetchThreadsSince error", e)
+                                runOnUiThread { result.error("FETCH_ERROR", e.message, null) }
+                            }
+                        }.start()
+                    }
+
+                    "fetchThreadById" -> {
+                        val threadId = call.argument<Any>("threadId")?.toString()?.toLongOrNull()
+                        if (threadId == null) {
+                            result.error("INVALID_ARGUMENT", "threadId required", null)
+                            return@setMethodCallHandler
+                        }
+                        Thread {
+                            try {
+                                val thread = SmsFetcher.fetchThreadById(this, threadId)
+                                runOnUiThread { result.success(thread) }
+                            } catch (e: Exception) {
+                                Log.e(TAG, "fetchThreadById error", e)
                                 runOnUiThread { result.error("FETCH_ERROR", e.message, null) }
                             }
                         }.start()

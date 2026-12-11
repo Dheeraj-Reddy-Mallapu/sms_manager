@@ -12,18 +12,22 @@ class SmsRepository {
   final DatabaseHelper _db = DatabaseHelper.instance;
 
   static const _keyFullSyncDone = 'full_sync_completed';
+  static const _keyV3FullSyncDone = 'sync_v3_mms_full_done';
   static const _keyLastSyncTs = 'last_sync_timestamp';
+  bool _isSyncing = false;
 
   // ── Metadata (SharedPreferences) ─────────────────────────────────────────
 
   Future<bool> getFullSyncCompleted() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getBool(_keyFullSyncDone) ?? false;
+    return (prefs.getBool(_keyFullSyncDone) ?? false) &&
+        (prefs.getBool(_keyV3FullSyncDone) ?? false);
   }
 
   Future<void> setFullSyncCompleted(bool value) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyFullSyncDone, value);
+    await prefs.setBool(_keyV3FullSyncDone, value);
   }
 
   Future<int> getLastSyncTimestamp() async {
@@ -86,8 +90,8 @@ class SmsRepository {
   }
 
   Future<void> smartSync({
-    int maxLimit = 10000,
-    int chunkSize = 100,
+    int maxLimit = 20000,
+    int chunkSize = 500,
     bool forceFull = false,
   }) async {
     await for (final _ in syncThreadsPaginated(
@@ -98,94 +102,49 @@ class SmsRepository {
   }
 
   Stream<List<SmsThread>> syncThreadsPaginated({
-    int maxLimit = 10000,
-    int chunkSize = 100,
+    int maxLimit = 20000,
+    int chunkSize = 500,
     bool forceFull = false,
   }) async* {
-    final fullSyncCompleted = forceFull ? false : await getFullSyncCompleted();
+    if (_isSyncing && !forceFull) {
+      yield await _db.getThreads(limit: maxLimit);
+      return;
+    }
+    _isSyncing = true;
+    try {
+      final fullSyncCompleted = forceFull
+          ? false
+          : await getFullSyncCompleted();
 
-    if (!fullSyncCompleted) {
-      // ── First launch or forced full sync: fetch all threads & reconcile ──
-      try {
-        final seenThreadIds = <int>{};
-        for (int offset = 0; offset < maxLimit; offset += chunkSize) {
-          final chunk = await _fetchAndCacheThreads(
-            limit: chunkSize,
-            offset: offset,
-          );
-          for (final t in chunk) {
-            seenThreadIds.add(t.id);
-          }
-          yield await _db.getThreads(limit: maxLimit);
-          if (chunk.length < chunkSize) break;
-        }
-
-        if (seenThreadIds.isNotEmpty) {
-          await _db.pruneDeletedThreads(seenThreadIds);
-          yield await _db.getThreads(limit: maxLimit);
-        }
-
-        await setFullSyncCompleted(true);
-
-        final cached = await _db.getThreads(limit: 1);
-        if (cached.isNotEmpty) {
-          await setLastSyncTimestamp(cached.first.date);
-        }
-
-        // Background message fetch for full-text search
-        Future.microtask(() async {
-          try {
-            int msgOffset = 0;
-            while (true) {
-              final msgsRaw = await NativeSmsService.fetchAllMessages(
-                limit: 500,
-                offset: msgOffset,
-              );
-              if (msgsRaw.isEmpty) break;
-              final msgs = msgsRaw.map((e) => SmsMessage.fromMap(e)).toList();
-              await _db.insertMessages(msgs);
-              msgOffset += 500;
+      if (!fullSyncCompleted) {
+        // ── First launch or forced full sync: fetch all threads & reconcile ──
+        try {
+          final seenThreadIds = <int>{};
+          for (int offset = 0; offset < maxLimit; offset += chunkSize) {
+            final chunk = await _fetchAndCacheThreads(
+              limit: chunkSize,
+              offset: offset,
+            );
+            for (final t in chunk) {
+              seenThreadIds.add(t.id);
             }
-          } catch (_) {}
-        });
-      } catch (_) {
-        // Leave full_sync_completed false so we retry next launch
-      }
-    } else {
-      // ── Subsequent launches: delta sync ────────────────────────────────
-      final lastSync = await getLastSyncTimestamp();
-      try {
-        final nativeData = await NativeSmsService.fetchThreadsSince(lastSync);
-        final threads = nativeData
-            .map((raw) => _parseAndClassifyThread(raw))
-            .toList();
-
-        if (threads.isNotEmpty) {
-          await _db.upsertThreads(threads);
-          int maxDate = lastSync;
-          for (final t in threads) {
-            if (t.date > maxDate) maxDate = t.date;
+            yield await _db.getThreads(limit: maxLimit);
+            if (chunk.length < chunkSize) break;
           }
-          await setLastSyncTimestamp(maxDate);
-        }
 
-        // Recovery: re-fetch messages if messages table is sparse
-        final msgCount =
-            Sqflite.firstIntValue(
-              await _db.database.then(
-                (db) => db.rawQuery('SELECT COUNT(*) FROM messages'),
-              ),
-            ) ??
-            0;
-        final threadCount =
-            Sqflite.firstIntValue(
-              await _db.database.then(
-                (db) => db.rawQuery('SELECT COUNT(*) FROM threads'),
-              ),
-            ) ??
-            0;
+          if (seenThreadIds.isNotEmpty) {
+            await _db.pruneDeletedThreads(seenThreadIds);
+            yield await _db.getThreads(limit: maxLimit);
+          }
 
-        if (msgCount < threadCount) {
+          await setFullSyncCompleted(true);
+
+          final cached = await _db.getThreads(limit: 1);
+          if (cached.isNotEmpty) {
+            await setLastSyncTimestamp(cached.first.date);
+          }
+
+          // Background message fetch for full-text search
           Future.microtask(() async {
             try {
               int msgOffset = 0;
@@ -201,10 +160,92 @@ class SmsRepository {
               }
             } catch (_) {}
           });
+        } catch (_) {
+          // Leave full_sync_completed false so we retry next launch
         }
-      } catch (_) {}
+      } else {
+        // ── Subsequent launches: delta sync ────────────────────────────────
+        final lastSync = await getLastSyncTimestamp();
+        try {
+          final nativeData = await NativeSmsService.fetchThreadsSince(
+            lastSync,
+            limit: maxLimit,
+          );
+          final threads = nativeData
+              .map((raw) => _parseAndClassifyThread(raw))
+              .toList();
 
-      yield await _db.getThreads(limit: maxLimit);
+          if (threads.isNotEmpty) {
+            await _db.upsertThreads(threads);
+            int maxDate = lastSync;
+            for (final t in threads) {
+              if (t.date > maxDate) maxDate = t.date;
+            }
+            await setLastSyncTimestamp(maxDate);
+          }
+
+          // Recovery: re-fetch messages if messages table is sparse
+          final msgCount =
+              Sqflite.firstIntValue(
+                await _db.database.then(
+                  (db) => db.rawQuery('SELECT COUNT(*) FROM messages'),
+                ),
+              ) ??
+              0;
+          final threadCount =
+              Sqflite.firstIntValue(
+                await _db.database.then(
+                  (db) => db.rawQuery('SELECT COUNT(*) FROM threads'),
+                ),
+              ) ??
+              0;
+
+          if (msgCount < threadCount) {
+            Future.microtask(() async {
+              try {
+                int msgOffset = 0;
+                while (true) {
+                  final msgsRaw = await NativeSmsService.fetchAllMessages(
+                    limit: 500,
+                    offset: msgOffset,
+                  );
+                  if (msgsRaw.isEmpty) break;
+                  final msgs = msgsRaw
+                      .map((e) => SmsMessage.fromMap(e))
+                      .toList();
+                  await _db.insertMessages(msgs);
+                  msgOffset += 500;
+                }
+              } catch (_) {}
+            });
+          }
+        } catch (_) {}
+
+        yield await _db.getThreads(limit: maxLimit);
+      }
+    } finally {
+      _isSyncing = false;
+    }
+  }
+
+  /// Refreshes a single thread's summary from native Telephony (or deletes it from
+  /// SQLite if no messages/drafts remain). Fixes cleared drafts & deleted messages.
+  Future<void> refreshThread(int threadId) async {
+    final raw = await NativeSmsService.fetchThreadById(threadId);
+    if (raw != null) {
+      final thread = _parseAndClassifyThread(raw);
+      await _db.upsertThread(thread);
+    } else {
+      await _db.deleteThread(threadId);
+    }
+  }
+
+  /// Re-checks any thread currently showing a `[Draft]` snippet in SQLite against
+  /// native Telephony so cleared drafts disappear immediately and persistently.
+  Future<void> reconcileDraftThreads() async {
+    final draftThreadIds = await _db.getDraftThreadIds();
+    for (final tid in draftThreadIds) {
+      await refreshThread(tid);
     }
   }
 

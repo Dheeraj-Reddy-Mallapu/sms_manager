@@ -116,7 +116,7 @@ class MmsDownloadedReceiver : BroadcastReceiver() {
                 }
 
                 if (MainActivity.activeThreadId != threadId) {
-                    showMmsNotification(context, sender, snippet, threadId, parsed)
+                    showMmsNotification(context, sender, snippet, threadId, parsed, newMmsId)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed processing downloaded MMS", e)
@@ -131,17 +131,24 @@ class MmsDownloadedReceiver : BroadcastReceiver() {
         sender: String,
         snippet: String,
         threadId: Long,
-        parsed: MmsPduHelper.ParsedMms
+        parsed: MmsPduHelper.ParsedMms,
+        newMmsId: Long
     ) {
         val displayName = resolveDisplayName(context, sender) ?: sender
         val notifId = threadId.toInt()
-        val openIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            action = Intent.ACTION_VIEW
-            data = Uri.parse("app://smsmanager/home/conversation/$threadId")
+        val deepLink = if (newMmsId > 0) {
+            "app://smsmanager/home/conversation/$threadId?messageId=${-newMmsId}"
+        } else {
+            "app://smsmanager/home/conversation/$threadId"
+        }
+        val openIntent = Intent(Intent.ACTION_VIEW, Uri.parse(deepLink)).apply {
+            setClass(context, MainActivity::class.java)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         val openPending = PendingIntent.getActivity(
-            context, notifId * 10, openIntent ?: Intent(),
+            context, notifId * 10, openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 

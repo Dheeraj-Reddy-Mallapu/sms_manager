@@ -148,7 +148,7 @@ class NativeSmsService {
 
   static Future<List<Map<String, dynamic>>> fetchThreadsSince(
     int timestamp, {
-    int limit = 1000,
+    int limit = 10000,
   }) async {
     try {
       final List<dynamic> result = await _queryChannel.invokeMethod(
@@ -158,6 +158,17 @@ class NativeSmsService {
       return result.map((e) => Map<String, dynamic>.from(e as Map)).toList();
     } catch (e) {
       throw Exception('Error fetching threads since: $e');
+    }
+  }
+
+  static Future<Map<String, dynamic>?> fetchThreadById(int threadId) async {
+    try {
+      final result = await _queryChannel.invokeMethod<Map>('fetchThreadById', {
+        'threadId': threadId,
+      });
+      return result != null ? Map<String, dynamic>.from(result) : null;
+    } catch (_) {
+      return null;
     }
   }
 

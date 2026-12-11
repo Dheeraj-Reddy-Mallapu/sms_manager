@@ -49,6 +49,7 @@ class _ConversationPageState extends State<ConversationPage> {
   bool _showScrollToBottom = false;
   bool _isSearching = false;
   bool _didHighlight = false;
+  int _highlightPulseVersion = 0;
 
   // For read-tracking: set of message IDs currently visible
   Timer? _readDebounce;
@@ -85,9 +86,9 @@ class _ConversationPageState extends State<ConversationPage> {
       _readDebounce!.cancel();
       _markVisibleRead(); // ensure we mark as read even if user closes quickly
     }
-    // Notify HomeBloc to refresh read states from SQLite — instant, no native call
+    // Notify HomeBloc to refresh thread summary (read state, cleared drafts, deletions)
     try {
-      _homeBloc.add(const RefreshReadState());
+      _homeBloc.add(RefreshReadState(threadId: widget.threadId));
     } catch (_) {}
     super.dispose();
   }
@@ -131,11 +132,8 @@ class _ConversationPageState extends State<ConversationPage> {
     }
   }
 
-  /// Scrolls to a highlighted message from a search result tap.
-  /// Two-phase:
-  ///   1. Rough scroll: jump to an estimated pixel offset based on message index
-  ///      (forces the virtualized ListView to build items around the target).
-  ///   2. Fine scroll: once the item's GlobalKey is attached, center it exactly.
+  /// Scrolls to a highlighted message from a search result or notification tap.
+  /// Works on a `reverse: true` ListView where pixels=0 is the bottom (newest).
   void _scrollToHighlight(int messageId, {int attempt = 0}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -148,23 +146,25 @@ class _ConversationPageState extends State<ConversationPage> {
       final ctx = key?.currentContext;
 
       if (ctx == null) {
-        // Item not built yet. On first attempts, do a rough positional scroll
-        // to force the virtualized list to render items near the target.
-        if (attempt == 0) {
-          // Find message index in the current state to estimate offset
-          final bstate = context.read<ConversationBloc>().state;
-          if (bstate is ConversationLoaded) {
-            final idx = bstate.messages.indexWhere((m) => m.id == messageId);
-            if (idx >= 0) {
-              // Estimate: each message ~60px average. Scroll partway there.
-              final total = bstate.messages.length;
-              // In DESC list, idx=0 is newest (pixels=0), idx=total-1 is oldest (maxExtent).
-              final fraction = idx / (total > 1 ? total - 1 : 1);
-              final target =
-                  fraction * _scrollController.position.maxScrollExtent;
-              _scrollController.jumpTo(
-                target.clamp(0.0, _scrollController.position.maxScrollExtent),
-              );
+        final bstate = context.read<ConversationBloc>().state;
+        if (bstate is ConversationLoaded) {
+          final idx = bstate.messages.indexWhere((m) => m.id == messageId);
+          if (idx >= 0) {
+            final maxExtent = _scrollController.position.maxScrollExtent;
+            final total = bstate.messages.length;
+            if (attempt == 0) {
+              // For newest items (idx <= 3) in reverse:true, stay at 0.0 instead of rough-jumping
+              final target = idx <= 3
+                  ? 0.0
+                  : (idx / (total > 1 ? total - 1 : 1)) * maxExtent;
+              _scrollController.jumpTo(target.clamp(0.0, maxExtent));
+            } else if (attempt % 4 == 0 && maxExtent > 0) {
+              // Nudge incrementally if varying item heights caused the rough jump to miss
+              final viewport = _scrollController.position.viewportDimension;
+              final estTarget = (idx / (total > 1 ? total - 1 : 1)) * maxExtent;
+              final cur = _scrollController.position.pixels;
+              final step = estTarget > cur ? viewport * 0.6 : -viewport * 0.6;
+              _scrollController.jumpTo((cur + step).clamp(0.0, maxExtent));
             }
           }
         }
@@ -190,18 +190,28 @@ class _ConversationPageState extends State<ConversationPage> {
       );
       final viewportHeight = _scrollController.position.viewportDimension;
       final currentPixels = _scrollController.position.pixels;
-      final targetPixels =
-          (currentPixels +
-                  itemOffset.dy -
-                  (viewportHeight / 2) +
-                  (renderBox.size.height / 2))
-              .clamp(0.0, _scrollController.position.maxScrollExtent);
+      final maxExtent = _scrollController.position.maxScrollExtent;
 
-      _scrollController.animateTo(
-        targetPixels,
-        duration: const Duration(milliseconds: 350),
-        curve: Curves.easeInOut,
-      );
+      // In reverse:true, increasing scroll pixels shifts content DOWN (increases dy).
+      final itemCenterY = itemOffset.dy + (renderBox.size.height / 2);
+      final viewportCenterY = viewportHeight / 2;
+      final targetPixels = (currentPixels + (viewportCenterY - itemCenterY))
+          .clamp(0.0, maxExtent);
+
+      if ((targetPixels - currentPixels).abs() < 2.0) {
+        if (mounted) setState(() => _highlightPulseVersion++);
+        return;
+      }
+
+      _scrollController
+          .animateTo(
+            targetPixels,
+            duration: const Duration(milliseconds: 350),
+            curve: Curves.easeInOut,
+          )
+          .then((_) {
+            if (mounted) setState(() => _highlightPulseVersion++);
+          });
     });
   }
 
@@ -697,8 +707,9 @@ class _ConversationPageState extends State<ConversationPage> {
               if (showUnreadSep) const UnreadSeparator(),
               HighlightPulser(
                 isHighlighted: isHighlighted,
+                pulseTrigger: _highlightPulseVersion,
                 highlightColor: Theme.of(context).colorScheme.primaryContainer
-                    .withAlpha(100),
+                    .withAlpha(180),
                 child: MessageBubble(
                   message: message,
                   position: pos,

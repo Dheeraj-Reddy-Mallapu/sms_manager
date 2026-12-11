@@ -123,7 +123,7 @@ object SmsFetcher {
      * Finds updated thread IDs via DATE > timestamp, then aggregates all messages for those threads
      * so messageCount, unreadCount, and read state remain accurate.
      */
-    fun fetchThreadsSince(context: Context, timestamp: Long, limit: Int = 1000): List<Map<String, Any?>> {
+    fun fetchThreadsSince(context: Context, timestamp: Long, limit: Int = 10000): List<Map<String, Any?>> {
         val updatedThreadIds = LinkedHashSet<Long>()
 
         context.contentResolver.query(
@@ -158,12 +158,23 @@ object SmsFetcher {
         }
 
         if (updatedThreadIds.isEmpty()) return emptyList()
+        return fetchThreadsByIds(context, updatedThreadIds.toList()).take(limit)
+    }
 
+    /**
+     * Fetches the current summary for a single thread (or null if the thread has no messages left).
+     */
+    fun fetchThreadById(context: Context, threadId: Long): Map<String, Any?>? {
+        return fetchThreadsByIds(context, listOf(threadId)).firstOrNull()
+    }
+
+    private fun fetchThreadsByIds(context: Context, threadIds: List<Long>): List<Map<String, Any?>> {
+        if (threadIds.isEmpty()) return emptyList()
         val threadOrder = mutableListOf<Long>()
         val threadData = mutableMapOf<Long, MutableMap<String, Any?>>()
 
         // Query in chunks of 500 thread IDs to stay well below SQLite bind-parameter limits (999)
-        for (chunk in updatedThreadIds.chunked(500)) {
+        for (chunk in threadIds.chunked(500)) {
             val placeholders = chunk.joinToString(",") { "?" }
             val args = chunk.map { it.toString() }.toTypedArray()
 
@@ -250,7 +261,7 @@ object SmsFetcher {
             data["contactName"]     = contact?.get("name")
             data["contactPhotoUri"] = contact?.get("photoUri")
             data
-        }.take(limit)
+        }
     }
 
     /**

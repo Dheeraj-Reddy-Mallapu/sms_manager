@@ -61,7 +61,8 @@ class SmsReceiver : BroadcastReceiver() {
                         put(Telephony.Sms.SUBSCRIPTION_ID, subId)
                     }
                 }
-                context.contentResolver.insert(Telephony.Sms.Inbox.CONTENT_URI, values)
+                val insertedUri = context.contentResolver.insert(Telephony.Sms.Inbox.CONTENT_URI, values)
+                val insertedMessageId = insertedUri?.lastPathSegment?.toLongOrNull()
 
                 // ── 2. Resolve contact name & photo ──
                 val contactInfo = resolveContactInfo(context, address)
@@ -74,6 +75,7 @@ class SmsReceiver : BroadcastReceiver() {
                 // ── 3. Notify Flutter via EventChannel on UI thread ──
                 val payload = mapOf(
                     "threadId"        to threadId,
+                    "messageId"       to insertedMessageId,
                     "address"         to address,
                     "body"            to body,
                     "date"            to timestamp,
@@ -92,7 +94,7 @@ class SmsReceiver : BroadcastReceiver() {
 
                 // ── 4. Show push notification ──
                 if (MainActivity.activeThreadId != threadId) {
-                    showNotification(context, address, displayName, contactPhotoUri, body, timestamp, threadId)
+                    showNotification(context, address, displayName, contactPhotoUri, body, timestamp, threadId, insertedMessageId)
                 } else {
                     Log.d(TAG, "Suppressing notification: user is viewing thread $threadId")
                 }
@@ -133,7 +135,8 @@ class SmsReceiver : BroadcastReceiver() {
         contactPhotoUri: String?,
         body: String,
         timestamp: Long,
-        threadId: Long
+        threadId: Long,
+        messageId: Long? = null
     ) {
         createNotificationChannel(context)
 
@@ -195,14 +198,20 @@ class SmsReceiver : BroadcastReceiver() {
         val notifId = threadId.toInt()
         val baseReqCode = notifId * 10
 
-        // Tap action → open app
-        val openIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            action = Intent.ACTION_VIEW
-            data = Uri.parse("app://smsmanager/home/conversation/$threadId")
+        // Tap action → open app directly to conversation (and highlight new message)
+        val deepLink = if (messageId != null && messageId > 0) {
+            "app://smsmanager/home/conversation/$threadId?messageId=$messageId"
+        } else {
+            "app://smsmanager/home/conversation/$threadId"
+        }
+        val openIntent = Intent(Intent.ACTION_VIEW, Uri.parse(deepLink)).apply {
+            setClass(context, MainActivity::class.java)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         val openPending = PendingIntent.getActivity(
-            context, baseReqCode, openIntent ?: Intent(),
+            context, baseReqCode, openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 

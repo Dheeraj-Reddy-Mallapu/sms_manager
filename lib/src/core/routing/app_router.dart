@@ -133,6 +133,7 @@ final appRouter = GoRouter(
             final initialBody = query['initialBody'];
 
             return BlocProvider<ConversationBloc>(
+              key: ValueKey('conv_${threadId}_${highlightMessageId ?? 0}'),
               create: (_) => sl<ConversationBloc>(),
               child: ConversationPage(
                 threadId: threadId,

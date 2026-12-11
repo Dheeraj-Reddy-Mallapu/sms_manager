@@ -90,6 +90,19 @@ class NativeSmsService {
     }
   }
 
+  static Future<int?> getOrCreateGroupThreadId(List<String> addresses) async {
+    try {
+      final id = await _queryChannel.invokeMethod('getOrCreateThreadId', {
+        'addresses': addresses,
+      });
+      if (id is int) return id;
+      if (id is String) return int.tryParse(id);
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<bool> pushShortcuts(List<Map<String, dynamic>> threads) async {
     try {
       final success = await _queryChannel.invokeMethod<bool>('pushShortcuts', {
@@ -231,7 +244,7 @@ class NativeSmsService {
     }
   }
 
-  // ── Send SMS ─────────────────────────────────────────────────────
+  // ── Send SMS & MMS ───────────────────────────────────────────────
 
   static Future<int> sendSms(
     String address,
@@ -247,6 +260,81 @@ class NativeSmsService {
           -1;
     } catch (e) {
       throw Exception('Error sending SMS: $e');
+    }
+  }
+
+  static Future<int> sendMms(
+    List<String> addresses,
+    String body,
+    List<String> attachmentPaths, {
+    int? subscriptionId,
+  }) async {
+    try {
+      final res = await _queryChannel.invokeMethod('sendMms', {
+        'addresses': addresses,
+        'body': body,
+        'attachmentPaths': attachmentPaths,
+        'subscriptionId': subscriptionId,
+      });
+      if (res is int) return res;
+      if (res is num) return res.toInt();
+      return -1;
+    } catch (e) {
+      throw Exception('Error sending MMS: $e');
+    }
+  }
+
+  static Future<bool> retryMmsDownload(int messageId) async {
+    try {
+      return await _queryChannel.invokeMethod<bool>('retryMmsDownload', {
+            'messageId': messageId,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<Uint8List?> getMmsPartBytes(int partId) async {
+    try {
+      return await _queryChannel.invokeMethod<Uint8List>('getMmsPartBytes', {
+        'partId': partId,
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<bool> openMmsPart(
+    int partId,
+    String contentType, {
+    String? fileName,
+  }) async {
+    try {
+      return await _queryChannel.invokeMethod<bool>('openMmsPart', {
+            'partId': partId,
+            'contentType': contentType,
+            'fileName': fileName,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<String?> saveMmsPart(
+    int partId,
+    String contentType, {
+    String? fileName,
+  }) async {
+    try {
+      return await _queryChannel.invokeMethod<String>('saveMmsPart', {
+        'partId': partId,
+        'contentType': contentType,
+        'fileName': fileName,
+      });
+    } catch (_) {
+      return null;
     }
   }
 

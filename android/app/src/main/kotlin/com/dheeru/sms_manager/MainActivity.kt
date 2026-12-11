@@ -275,6 +275,97 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
+                    "sendMms" -> {
+                        val addresses = call.argument<List<String>>("addresses")
+                        val singleAddress = call.argument<String>("address")
+                        val body = call.argument<String>("body") ?: ""
+                        val attachmentPaths = call.argument<List<String>>("attachmentPaths") ?: emptyList()
+                        val subscriptionId = call.argument<Int>("subscriptionId")
+                        val recipients = addresses ?: (if (!singleAddress.isNullOrBlank()) listOf(singleAddress) else emptyList())
+                        if (recipients.isEmpty()) {
+                            result.error("INVALID_ARGUMENT", "addresses required", null)
+                            return@setMethodCallHandler
+                        }
+                        Thread {
+                            try {
+                                val mmsNativeId = MmsHelper.sendMms(
+                                    this@MainActivity,
+                                    recipients,
+                                    body,
+                                    attachmentPaths,
+                                    subscriptionId
+                                )
+                                runOnUiThread { result.success(mmsNativeId) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("SEND_MMS_ERROR", e.message, null) }
+                            }
+                        }.start()
+                    }
+
+                    "retryMmsDownload" -> {
+                        val messageId = call.argument<Any>("messageId")?.toString()?.toLongOrNull()
+                        if (messageId == null) {
+                            result.error("INVALID_ARGUMENT", "messageId required", null)
+                            return@setMethodCallHandler
+                        }
+                        Thread {
+                            try {
+                                val ok = MmsHelper.retryMmsDownload(this@MainActivity, messageId)
+                                runOnUiThread { result.success(ok) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("MMS_DOWNLOAD_ERROR", e.message, null) }
+                            }
+                        }.start()
+                    }
+
+                    "getMmsPartBytes" -> {
+                        val partId = call.argument<Any>("partId")?.toString()?.toLongOrNull()
+                        if (partId == null) {
+                            result.success(null)
+                            return@setMethodCallHandler
+                        }
+                        Thread {
+                            val bytes = MmsHelper.getMmsPartBytes(this@MainActivity, partId)
+                            runOnUiThread { result.success(bytes) }
+                        }.start()
+                    }
+
+                    "openMmsPart" -> {
+                        val partId = call.argument<Any>("partId")?.toString()?.toLongOrNull()
+                        val contentType = call.argument<String>("contentType") ?: "application/octet-stream"
+                        val fileName = call.argument<String>("fileName")
+                        if (partId == null) {
+                            result.error("INVALID_ARGUMENT", "partId required", null)
+                            return@setMethodCallHandler
+                        }
+                        Thread {
+                            try {
+                                val ok = MmsHelper.openMmsPart(this@MainActivity, partId, contentType, fileName)
+                                runOnUiThread { result.success(ok) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("MMS_OPEN_ERROR", e.message, null) }
+                            }
+                        }.start()
+                    }
+
+                    "saveMmsPart" -> {
+                        val partId = call.argument<Any>("partId")?.toString()?.toLongOrNull()
+                        val contentType = call.argument<String>("contentType") ?: "application/octet-stream"
+                        val fileName = call.argument<String>("fileName")
+                        if (partId == null) {
+                            result.error("INVALID_ARGUMENT", "partId required", null)
+                            return@setMethodCallHandler
+                        }
+                        Thread {
+                            try {
+                                val saved = MmsHelper.saveMmsPartToDownloads(this@MainActivity, partId, contentType, fileName)
+                                runOnUiThread { result.success(saved) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("MMS_SAVE_ERROR", e.message, null) }
+                            }
+                        }.start()
+                    }
+
                     "markAsRead" -> {
                         val threadId = call.argument<Any>("threadId")?.toString()?.toLongOrNull()
                         if (threadId == null) {
@@ -283,15 +374,25 @@ class MainActivity : FlutterActivity() {
                         }
                         Thread {
                             try {
-                                val values = android.content.ContentValues().apply {
+                                val smsValues = android.content.ContentValues().apply {
                                     put(Telephony.Sms.READ, 1)
                                 }
-                                val updated = contentResolver.update(
-                                    Telephony.Sms.CONTENT_URI, values,
+                                val updatedSms = contentResolver.update(
+                                    Telephony.Sms.CONTENT_URI, smsValues,
                                     "${Telephony.Sms.THREAD_ID} = ? AND ${Telephony.Sms.READ} = 0",
                                     arrayOf(threadId.toString())
                                 )
-                                runOnUiThread { result.success(updated > 0) }
+                                val mmsValues = android.content.ContentValues().apply {
+                                    put(Telephony.Mms.READ, 1)
+                                }
+                                val updatedMms = try {
+                                    contentResolver.update(
+                                        Telephony.Mms.CONTENT_URI, mmsValues,
+                                        "${Telephony.Mms.THREAD_ID} = ? AND ${Telephony.Mms.READ} = 0",
+                                        arrayOf(threadId.toString())
+                                    )
+                                } catch (_: Exception) { 0 }
+                                runOnUiThread { result.success((updatedSms + updatedMms) > 0) }
                             } catch (e: Exception) {
                                 runOnUiThread { result.error("UPDATE_ERROR", e.message, null) }
                             }
@@ -301,15 +402,25 @@ class MainActivity : FlutterActivity() {
                     "markAllAsRead" -> {
                         Thread {
                             try {
-                                val values = android.content.ContentValues().apply {
+                                val smsValues = android.content.ContentValues().apply {
                                     put(Telephony.Sms.READ, 1)
                                 }
-                                val updated = contentResolver.update(
-                                    Telephony.Sms.CONTENT_URI, values,
+                                val updatedSms = contentResolver.update(
+                                    Telephony.Sms.CONTENT_URI, smsValues,
                                     "${Telephony.Sms.READ} = 0",
                                     null
                                 )
-                                runOnUiThread { result.success(updated > 0) }
+                                val mmsValues = android.content.ContentValues().apply {
+                                    put(Telephony.Mms.READ, 1)
+                                }
+                                val updatedMms = try {
+                                    contentResolver.update(
+                                        Telephony.Mms.CONTENT_URI, mmsValues,
+                                        "${Telephony.Mms.READ} = 0",
+                                        null
+                                    )
+                                } catch (_: Exception) { 0 }
+                                runOnUiThread { result.success((updatedSms + updatedMms) > 0) }
                             } catch (e: Exception) {
                                 runOnUiThread { result.error("UPDATE_ERROR", e.message, null) }
                             }
@@ -403,11 +514,19 @@ class MainActivity : FlutterActivity() {
                         }
                         Thread {
                             try {
-                                val deleted = contentResolver.delete(
-                                    Telephony.Sms.CONTENT_URI,
-                                    "${Telephony.Sms._ID} = ?",
-                                    arrayOf(messageId.toString())
-                                )
+                                val deleted = if (messageId < 0) {
+                                    contentResolver.delete(
+                                        Telephony.Mms.CONTENT_URI,
+                                        "${Telephony.Mms._ID} = ?",
+                                        arrayOf((-messageId).toString())
+                                    )
+                                } else {
+                                    contentResolver.delete(
+                                        Telephony.Sms.CONTENT_URI,
+                                        "${Telephony.Sms._ID} = ?",
+                                        arrayOf(messageId.toString())
+                                    )
+                                }
                                 runOnUiThread { result.success(deleted > 0) }
                             } catch (e: Exception) {
                                 runOnUiThread { result.error("DELETE_ERROR", e.message, null) }
@@ -541,13 +660,16 @@ class MainActivity : FlutterActivity() {
 
                     "getOrCreateThreadId" -> {
                         val address = call.argument<String>("address")
-                        if (address == null) {
-                            result.error("INVALID_ARGUMENT", "address required", null)
+                        val addresses = call.argument<List<String>>("addresses")
+                        val recipients = addresses?.filter { it.isNotBlank() }?.toSet()
+                            ?: if (!address.isNullOrBlank()) setOf(address) else emptySet()
+                        if (recipients.isEmpty()) {
+                            result.error("INVALID_ARGUMENT", "address or addresses required", null)
                             return@setMethodCallHandler
                         }
                         Thread {
                             try {
-                                val threadId = android.provider.Telephony.Threads.getOrCreateThreadId(this, address)
+                                val threadId = android.provider.Telephony.Threads.getOrCreateThreadId(this, recipients)
                                 runOnUiThread { result.success(threadId) }
                             } catch (e: Exception) {
                                 runOnUiThread { result.error("THREAD_ERROR", e.message, null) }
@@ -702,6 +824,9 @@ class MainActivity : FlutterActivity() {
                     try {
                         contentResolver.registerContentObserver(
                             Uri.parse("content://sms"), true, smsContentObserver
+                        )
+                        contentResolver.registerContentObserver(
+                            Uri.parse("content://mms"), true, smsContentObserver
                         )
                         contentResolver.registerContentObserver(
                             Uri.parse("content://mms-sms/conversations"), true, smsContentObserver

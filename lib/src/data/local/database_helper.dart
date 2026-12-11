@@ -21,7 +21,7 @@ class DatabaseHelper {
 
     return await openDatabase(
       path,
-      version: 2,
+      version: 3,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
     );
@@ -60,6 +60,18 @@ CREATE TRIGGER messages_au AFTER UPDATE ON messages BEGIN
 END;
 ''');
     }
+    if (oldVersion < 3) {
+      await db.execute(
+        'ALTER TABLE messages ADD COLUMN isMms INTEGER NOT NULL DEFAULT 0;',
+      );
+      await db.execute('ALTER TABLE messages ADD COLUMN subject TEXT;');
+      await db.execute(
+        'ALTER TABLE messages ADD COLUMN mmsMessageType INTEGER NOT NULL DEFAULT 0;',
+      );
+      await db.execute(
+        "ALTER TABLE messages ADD COLUMN attachmentsJson TEXT NOT NULL DEFAULT '';",
+      );
+    }
   }
 
   Future<void> _createDB(Database db, int version) async {
@@ -86,16 +98,20 @@ CREATE TABLE threads (
     // ── Messages ─────────────────────────────────────────────────────
     await db.execute('''
 CREATE TABLE messages (
-  id             INTEGER PRIMARY KEY,
-  threadId       INTEGER NOT NULL,
-  address        TEXT    NOT NULL DEFAULT '',
-  body           TEXT    NOT NULL DEFAULT '',
-  date           INTEGER NOT NULL DEFAULT 0,
-  read           INTEGER NOT NULL DEFAULT 1,
-  type           INTEGER NOT NULL DEFAULT 1,
-  isStarred      INTEGER NOT NULL DEFAULT 0,
-  subscriptionId INTEGER NOT NULL DEFAULT -1,
-  status         INTEGER NOT NULL DEFAULT -1
+  id              INTEGER PRIMARY KEY,
+  threadId        INTEGER NOT NULL,
+  address         TEXT    NOT NULL DEFAULT '',
+  body            TEXT    NOT NULL DEFAULT '',
+  date            INTEGER NOT NULL DEFAULT 0,
+  read            INTEGER NOT NULL DEFAULT 1,
+  type            INTEGER NOT NULL DEFAULT 1,
+  isStarred       INTEGER NOT NULL DEFAULT 0,
+  subscriptionId  INTEGER NOT NULL DEFAULT -1,
+  status          INTEGER NOT NULL DEFAULT -1,
+  isMms           INTEGER NOT NULL DEFAULT 0,
+  subject         TEXT,
+  mmsMessageType  INTEGER NOT NULL DEFAULT 0,
+  attachmentsJson TEXT    NOT NULL DEFAULT ''
 )
 ''');
 

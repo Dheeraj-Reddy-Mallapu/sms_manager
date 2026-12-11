@@ -55,6 +55,28 @@ class SendMessage extends ConversationEvent {
   List<Object?> get props => [threadId, address, body];
 }
 
+class SendMms extends ConversationEvent {
+  final int threadId;
+  final List<String> addresses;
+  final String body;
+  final List<String> attachmentPaths;
+  const SendMms({
+    required this.threadId,
+    required this.addresses,
+    required this.body,
+    required this.attachmentPaths,
+  });
+  @override
+  List<Object?> get props => [threadId, addresses, body, attachmentPaths];
+}
+
+class RetryMmsDownload extends ConversationEvent {
+  final int messageId;
+  const RetryMmsDownload(this.messageId);
+  @override
+  List<Object?> get props => [messageId];
+}
+
 class DeleteMessage extends ConversationEvent {
   final int messageId;
   const DeleteMessage(this.messageId);
@@ -259,6 +281,8 @@ class ConversationBloc extends Bloc<ConversationEvent, ConversationState> {
     on<LoadMessages>(_onLoadMessages);
     on<LoadMoreMessages>(_onLoadMoreMessages);
     on<SendMessage>(_onSendMessage);
+    on<SendMms>(_onSendMms);
+    on<RetryMmsDownload>(_onRetryMmsDownload);
     on<DeleteMessage>(_onDeleteMessage);
     on<DeleteConversation>(_onDeleteConversation);
     on<ToggleStarMessage>(_onToggleStar);
@@ -476,6 +500,48 @@ class ConversationBloc extends Bloc<ConversationEvent, ConversationState> {
     } catch (_) {
       if (!isClosed) emit(current.copyWith(isSending: false));
     }
+  }
+
+  Future<void> _onSendMms(
+    SendMms event,
+    Emitter<ConversationState> emit,
+  ) async {
+    final current = state;
+    if (current is! ConversationLoaded) return;
+
+    emit(current.copyWith(isSending: true));
+
+    try {
+      await repository.sendMms(
+        event.threadId,
+        event.addresses,
+        event.body,
+        event.attachmentPaths,
+        subscriptionId: current.selectedSimId,
+      );
+      final fresh = await repository.getMessages(
+        event.threadId,
+        limit: _pageSize,
+        offset: 0,
+        forceSync: true,
+      );
+      final merged = _mergeMessages(current.messages, fresh);
+      if (!isClosed) {
+        emit(current.copyWith(messages: merged, isSending: false));
+      }
+    } catch (e) {
+      if (!isClosed) {
+        emit(ConversationError('MMS failed: $e'));
+        emit(current.copyWith(isSending: false));
+      }
+    }
+  }
+
+  Future<void> _onRetryMmsDownload(
+    RetryMmsDownload event,
+    Emitter<ConversationState> emit,
+  ) async {
+    await repository.retryMmsDownload(event.messageId);
   }
 
   // ── Delete ─────────────────────────────────────────────────────────────

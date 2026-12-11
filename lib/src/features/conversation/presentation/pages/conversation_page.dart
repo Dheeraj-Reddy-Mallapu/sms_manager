@@ -264,8 +264,14 @@ class _ConversationPageState extends State<ConversationPage> {
           contactPhotoUri ??= state.contactPhotoUri;
         }
 
+        final addressParts = address
+            .split(',')
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
         final canReply =
-            address.isNotEmpty && !RegExp(r'[a-zA-Z]').hasMatch(address);
+            addressParts.isNotEmpty &&
+            addressParts.every((p) => !RegExp(r'[a-zA-Z]').hasMatch(p));
         final isMultiSelect =
             state is ConversationLoaded && state.selectedIds.isNotEmpty;
 
@@ -322,6 +328,21 @@ class _ConversationPageState extends State<ConversationPage> {
                                 threadId: widget.threadId,
                                 address: address,
                                 body: body,
+                              ),
+                            );
+                          },
+                          onSendMms: (body, attachmentPaths) {
+                            final recipients = address
+                                .split(',')
+                                .map((e) => e.trim())
+                                .where((e) => e.isNotEmpty)
+                                .toList();
+                            context.read<ConversationBloc>().add(
+                              SendMms(
+                                threadId: widget.threadId,
+                                addresses: recipients,
+                                body: body,
+                                attachmentPaths: attachmentPaths,
                               ),
                             );
                           },
@@ -689,6 +710,9 @@ class _ConversationPageState extends State<ConversationPage> {
                           SelectMessage(msg.id),
                         )
                       : null,
+                  onRetryMmsDownload: (msg) => context
+                      .read<ConversationBloc>()
+                      .add(RetryMmsDownload(msg.id)),
                 ),
               ),
             ],

@@ -1,4 +1,40 @@
+import 'dart:convert';
+
 import 'package:equatable/equatable.dart';
+
+class MmsAttachment extends Equatable {
+  final int partId;
+  final String contentType;
+  final String fileName;
+
+  const MmsAttachment({
+    required this.partId,
+    required this.contentType,
+    required this.fileName,
+  });
+
+  bool get isImage => contentType.toLowerCase().startsWith('image/');
+  bool get isVideo => contentType.toLowerCase().startsWith('video/');
+  bool get isAudio => contentType.toLowerCase().startsWith('audio/');
+  bool get isVcard => contentType.toLowerCase().contains('vcard');
+
+  factory MmsAttachment.fromMap(Map<String, dynamic> map) {
+    return MmsAttachment(
+      partId: (map['partId'] as num?)?.toInt() ?? 0,
+      contentType: map['contentType'] as String? ?? 'application/octet-stream',
+      fileName: map['fileName'] as String? ?? 'attachment',
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+    'partId': partId,
+    'contentType': contentType,
+    'fileName': fileName,
+  };
+
+  @override
+  List<Object?> get props => [partId, contentType, fileName];
+}
 
 class SmsMessage extends Equatable {
   final int id;
@@ -16,6 +52,13 @@ class SmsMessage extends Equatable {
   /// confirmed by the native SMS stack yet.
   final bool isOptimistic;
 
+  // MMS fields
+  final bool isMms;
+  final String? subject;
+  final int
+  mmsMessageType; // 128=m-send-req, 130=m-notification-ind, 132=m-retrieve-conf
+  final List<MmsAttachment> attachments;
+
   const SmsMessage({
     required this.id,
     required this.threadId,
@@ -28,6 +71,10 @@ class SmsMessage extends Equatable {
     this.subscriptionId = -1,
     this.status = -1,
     this.isOptimistic = false,
+    this.isMms = false,
+    this.subject,
+    this.mmsMessageType = 0,
+    this.attachments = const [],
   });
 
   bool get isOutgoing =>
@@ -35,8 +82,30 @@ class SmsMessage extends Equatable {
   bool get isSent => type == 2;
   bool get isFailed => type == 5;
   bool get isDelivered => status == 0; // STATUS_COMPLETE
+  bool get isMmsNotDownloaded =>
+      isMms && mmsMessageType == 130 && attachments.isEmpty && body.isEmpty;
 
   factory SmsMessage.fromMap(Map<String, dynamic> map) {
+    List<MmsAttachment> parsedAttachments = const [];
+    final rawList = map['attachments'];
+    if (rawList is List) {
+      parsedAttachments = rawList
+          .whereType<Map>()
+          .map((e) => MmsAttachment.fromMap(Map<String, dynamic>.from(e)))
+          .toList();
+    } else if (map['attachmentsJson'] is String &&
+        (map['attachmentsJson'] as String).isNotEmpty) {
+      try {
+        final decoded = jsonDecode(map['attachmentsJson'] as String);
+        if (decoded is List) {
+          parsedAttachments = decoded
+              .whereType<Map>()
+              .map((e) => MmsAttachment.fromMap(Map<String, dynamic>.from(e)))
+              .toList();
+        }
+      } catch (_) {}
+    }
+
     return SmsMessage(
       id: (map['id'] as num?)?.toInt() ?? 0,
       threadId: (map['threadId'] as num?)?.toInt() ?? -1,
@@ -49,6 +118,11 @@ class SmsMessage extends Equatable {
       subscriptionId: (map['subscriptionId'] as num?)?.toInt() ?? -1,
       status: (map['status'] as num?)?.toInt() ?? -1,
       isOptimistic: false, // never persisted
+      isMms:
+          ((map['isMms'] as num?)?.toInt() ?? 0) == 1 || map['isMms'] == true,
+      subject: map['subject'] as String?,
+      mmsMessageType: (map['mmsMessageType'] as num?)?.toInt() ?? 0,
+      attachments: parsedAttachments,
     );
   }
 
@@ -64,6 +138,12 @@ class SmsMessage extends Equatable {
       'isStarred': isStarred ? 1 : 0,
       'subscriptionId': subscriptionId,
       'status': status,
+      'isMms': isMms ? 1 : 0,
+      'subject': subject,
+      'mmsMessageType': mmsMessageType,
+      'attachmentsJson': attachments.isEmpty
+          ? ''
+          : jsonEncode(attachments.map((a) => a.toMap()).toList()),
     };
   }
 
@@ -75,6 +155,10 @@ class SmsMessage extends Equatable {
     int? type,
     int? subscriptionId,
     int? status,
+    bool? isMms,
+    String? subject,
+    int? mmsMessageType,
+    List<MmsAttachment>? attachments,
   }) => SmsMessage(
     id: id ?? this.id,
     threadId: threadId,
@@ -87,6 +171,10 @@ class SmsMessage extends Equatable {
     subscriptionId: subscriptionId ?? this.subscriptionId,
     status: status ?? this.status,
     isOptimistic: isOptimistic ?? this.isOptimistic,
+    isMms: isMms ?? this.isMms,
+    subject: subject ?? this.subject,
+    mmsMessageType: mmsMessageType ?? this.mmsMessageType,
+    attachments: attachments ?? this.attachments,
   );
 
   @override
@@ -102,5 +190,9 @@ class SmsMessage extends Equatable {
     subscriptionId,
     status,
     isOptimistic,
+    isMms,
+    subject,
+    mmsMessageType,
+    attachments,
   ];
 }

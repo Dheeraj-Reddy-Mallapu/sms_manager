@@ -65,4 +65,35 @@ void main() {
       expect(starredMsg.isStarred, isTrue);
     });
   });
+
+  group('MMS model & attachment serialization', () {
+    test('SmsMessage roundtrips MMS fields and negative ID safely', () {
+      final msg = SmsMessage.fromMap({
+        'id': -42,
+        'threadId': 7,
+        'address': '+919876543210',
+        'body': 'Photo attached',
+        'date': 1700000000000,
+        'read': 1,
+        'type': 1,
+        'isMms': 1,
+        'subject': 'Trip',
+        'mmsMessageType': 132,
+        'attachments': [
+          {'partId': 101, 'contentType': 'image/jpeg', 'fileName': 'photo.jpg'},
+        ],
+      });
+
+      expect(msg.id, -42);
+      expect(msg.isMms, isTrue);
+      expect(msg.subject, 'Trip');
+      expect(msg.attachments.length, 1);
+      expect(msg.attachments.first.isImage, isTrue);
+      expect(msg.isMmsNotDownloaded, isFalse);
+
+      final map = msg.toMap();
+      final decoded = SmsMessage.fromMap(map);
+      expect(decoded, msg);
+    });
+  });
 }

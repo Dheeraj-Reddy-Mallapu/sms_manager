@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import 'package:sms_manager/src/data/models/sms_message.dart';
 import 'package:sms_manager/src/core/utils/smart_text_parser.dart';
 import 'package:sms_manager/src/features/conversation/presentation/widgets/entity_bottom_sheet.dart';
+import 'package:sms_manager/src/services/native_sms_service.dart';
 
 /// Bubble position within a group — determines which corners get rounded.
 enum BubblePosition { solo, first, middle, last }
@@ -21,6 +22,9 @@ class MessageBubble extends StatelessWidget {
   /// Called when tapping in multi-select mode.
   final void Function(SmsMessage)? onTap;
 
+  /// Called when tapping "Download" on an undownloaded MMS notification.
+  final void Function(SmsMessage)? onRetryMmsDownload;
+
   const MessageBubble({
     super.key,
     required this.message,
@@ -29,6 +33,7 @@ class MessageBubble extends StatelessWidget {
     this.searchQuery = '',
     this.onShowMenu,
     this.onTap,
+    this.onRetryMmsDownload,
   });
 
   @override
@@ -146,7 +151,39 @@ class MessageBubble extends StatelessWidget {
                       ? CrossAxisAlignment.end
                       : CrossAxisAlignment.start,
                   children: [
-                    _buildBody(context, textColor),
+                    if (message.isMms &&
+                        message.subject != null &&
+                        message.subject!.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Text(
+                          message.subject!,
+                          style: TextStyle(
+                            color: textColor,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 15,
+                          ),
+                        ),
+                      ),
+                    if (message.isMmsNotDownloaded)
+                      _buildMmsDownloadCard(context, textColor),
+                    if (message.attachments.isNotEmpty)
+                      _buildMmsAttachments(context, textColor),
+                    if (message.body.isNotEmpty || !message.isMms)
+                      _buildBody(context, textColor),
+                    if (message.isMms && message.isFailed)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(
+                          'MMS failed · Check mobile data & carrier MMS support',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: isOut
+                                ? colorScheme.onPrimary.withAlpha(220)
+                                : colorScheme.error,
+                          ),
+                        ),
+                      ),
                     if (showTime)
                       Padding(
                         padding: const EdgeInsets.only(top: 3),
@@ -351,5 +388,215 @@ class MessageBubble extends StatelessWidget {
       return Icon(Icons.done_all, size: 12, color: color); // Delivered
     }
     return Icon(Icons.done, size: 12, color: color); // Sent but not delivered
+  }
+
+  Widget _buildMmsDownloadCard(BuildContext context, Color textColor) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.mms_outlined, size: 18, color: textColor),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              'MMS not downloaded',
+              style: TextStyle(color: textColor, fontSize: 13),
+            ),
+          ),
+          const SizedBox(width: 8),
+          ActionChip(
+            label: const Text('Download', style: TextStyle(fontSize: 12)),
+            backgroundColor: colorScheme.primaryContainer,
+            labelStyle: TextStyle(
+              color: colorScheme.onPrimaryContainer,
+              fontWeight: FontWeight.w600,
+            ),
+            side: BorderSide.none,
+            visualDensity: VisualDensity.compact,
+            onPressed: () => onRetryMmsDownload?.call(message),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMmsAttachments(BuildContext context, Color textColor) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: message.attachments.map((att) {
+        if (att.isImage) {
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: _MmsImageAttachment(attachment: att),
+          );
+        }
+        IconData icon = Icons.attach_file_rounded;
+        if (att.isVideo) icon = Icons.videocam_outlined;
+        if (att.isAudio) icon = Icons.audiotrack_outlined;
+        if (att.isVcard) icon = Icons.contact_page_outlined;
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: () => NativeSmsService.openMmsPart(
+              att.partId,
+              att.contentType,
+              fileName: att.fileName,
+            ),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: Colors.black.withAlpha(20),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, size: 20, color: textColor),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      att.fileName,
+                      style: TextStyle(
+                        color: textColor,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  IconButton(
+                    icon: Icon(
+                      Icons.download_rounded,
+                      size: 18,
+                      color: textColor,
+                    ),
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 28,
+                      minHeight: 28,
+                    ),
+                    tooltip: 'Save to Downloads',
+                    onPressed: () async {
+                      final saved = await NativeSmsService.saveMmsPart(
+                        att.partId,
+                        att.contentType,
+                        fileName: att.fileName,
+                      );
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              saved != null
+                                  ? 'Saved $saved to Downloads'
+                                  : 'Failed to save attachment',
+                            ),
+                          ),
+                        );
+                      }
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      }).toList(),
+    );
+  }
+}
+
+class _MmsImageAttachment extends StatefulWidget {
+  final MmsAttachment attachment;
+  const _MmsImageAttachment({required this.attachment});
+
+  @override
+  State<_MmsImageAttachment> createState() => _MmsImageAttachmentState();
+}
+
+class _MmsImageAttachmentState extends State<_MmsImageAttachment> {
+  static final Map<int, Uint8List?> _imageCache = {};
+  Uint8List? _bytes;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final partId = widget.attachment.partId;
+    if (_imageCache.containsKey(partId)) {
+      if (mounted) {
+        setState(() {
+          _bytes = _imageCache[partId];
+          _loading = false;
+        });
+      }
+      return;
+    }
+    final data = await NativeSmsService.getMmsPartBytes(partId);
+    if (_imageCache.length > 60) {
+      _imageCache.remove(_imageCache.keys.first);
+    }
+    _imageCache[partId] = data;
+    if (mounted) {
+      setState(() {
+        _bytes = data;
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: () => NativeSmsService.openMmsPart(
+        widget.attachment.partId,
+        widget.attachment.contentType,
+        fileName: widget.attachment.fileName,
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: _loading
+            ? Container(
+                width: 200,
+                height: 150,
+                color: Colors.black.withAlpha(20),
+                child: const Center(
+                  child: SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                ),
+              )
+            : _bytes != null
+            ? ConstrainedBox(
+                constraints: const BoxConstraints(
+                  maxWidth: 240,
+                  maxHeight: 260,
+                ),
+                child: Image.memory(_bytes!, fit: BoxFit.cover),
+              )
+            : Container(
+                padding: const EdgeInsets.all(12),
+                color: Colors.black.withAlpha(20),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.broken_image_outlined, size: 18),
+                    const SizedBox(width: 6),
+                    Text(widget.attachment.fileName),
+                  ],
+                ),
+              ),
+      ),
+    );
   }
 }

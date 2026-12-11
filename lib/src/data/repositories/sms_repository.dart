@@ -331,6 +331,31 @@ class SmsRepository {
     return nativeId == 0;
   }
 
+  Future<bool> sendMms(
+    int threadId,
+    List<String> addresses,
+    String body,
+    List<String> attachmentPaths, {
+    int? subscriptionId,
+  }) async {
+    final nativeId = await NativeSmsService.sendMms(
+      addresses,
+      body,
+      attachmentPaths,
+      subscriptionId: subscriptionId,
+    );
+    if (nativeId < 0) {
+      // Refresh thread messages from native provider so attachments & partIds appear immediately
+      await getMessages(threadId, limit: 20, offset: 0, forceSync: true);
+      return true;
+    }
+    return nativeId == 0;
+  }
+
+  Future<bool> retryMmsDownload(int messageId) async {
+    return await NativeSmsService.retryMmsDownload(messageId);
+  }
+
   Future<void> markThreadAsRead(int threadId) async {
     await NativeSmsService.markAsRead(threadId);
     await _db.markThreadRead(threadId);

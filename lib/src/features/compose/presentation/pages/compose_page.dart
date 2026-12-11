@@ -22,6 +22,7 @@ class _ComposePageState extends State<ComposePage> {
 
   bool _isLoading = false;
   List<Map<String, String>> _searchResults = [];
+  final List<Map<String, String>> _selectedRecipients = [];
   Timer? _debounce;
 
   @override
@@ -70,7 +71,13 @@ class _ComposePageState extends State<ComposePage> {
     String number,
     String photoUri,
   ) async {
-    // If they typed a raw number and tapped "Send to", name might be empty
+    // If group recipients are already added, append this recipient to the group
+    if (_selectedRecipients.isNotEmpty) {
+      _addRecipient(name, number, photoUri);
+      return;
+    }
+
+    // Single 1:1 conversation
     final address = number;
     final threadId = await NativeSmsService.getOrCreateThreadId(address);
     if (threadId != null && mounted) {
@@ -97,6 +104,52 @@ class _ComposePageState extends State<ComposePage> {
     }
   }
 
+  void _addRecipient(String name, String number, String photoUri) {
+    if (_selectedRecipients.any((r) => r['number'] == number)) return;
+    setState(() {
+      _selectedRecipients.add({
+        'name': name,
+        'number': number,
+        'photoUri': photoUri,
+      });
+      _searchController.clear();
+      _searchResults = [];
+    });
+  }
+
+  Future<void> _startGroupConversation() async {
+    if (_selectedRecipients.isEmpty) return;
+    final addresses = _selectedRecipients
+        .map((r) => r['number'] ?? '')
+        .where((n) => n.isNotEmpty)
+        .toList();
+    final threadId = await NativeSmsService.getOrCreateGroupThreadId(addresses);
+    if (threadId != null && mounted) {
+      final names = _selectedRecipients
+          .map((r) => (r['name'] ?? '').isNotEmpty ? r['name']! : r['number']!)
+          .join(', ');
+      final tempThread = SmsThread(
+        id: threadId,
+        recipientIds: '',
+        address: addresses.join(', '),
+        messageCount: 0,
+        snippet: '',
+        date: DateTime.now().millisecondsSinceEpoch,
+        read: true,
+        contactName: names,
+      );
+      AppRoutes.toConversationReplace(
+        context,
+        thread: tempThread,
+        initialBody: widget.initialBody,
+      );
+    } else if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Failed to create group conversation.')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
@@ -112,9 +165,40 @@ class _ComposePageState extends State<ComposePage> {
           icon: const Icon(Icons.close),
           onPressed: () => context.pop(),
         ),
+        actions: [
+          if (_selectedRecipients.isNotEmpty)
+            TextButton(
+              onPressed: _startGroupConversation,
+              child: Text(
+                _selectedRecipients.length > 1 ? 'Start MMS' : 'Next',
+              ),
+            ),
+        ],
       ),
       body: Column(
         children: [
+          if (_selectedRecipients.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: _selectedRecipients.map((r) {
+                    final label = (r['name'] ?? '').isNotEmpty
+                        ? r['name']!
+                        : (r['number'] ?? '');
+                    return InputChip(
+                      label: Text(label, style: const TextStyle(fontSize: 12)),
+                      onDeleted: () {
+                        setState(() => _selectedRecipients.remove(r));
+                      },
+                    );
+                  }).toList(),
+                ),
+              ),
+            ),
           // "To" Field
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -189,6 +273,11 @@ class _ComposePageState extends State<ComposePage> {
                     ),
                     title: Text(name),
                     subtitle: Text(number),
+                    trailing: IconButton(
+                      icon: const Icon(Icons.group_add_outlined, size: 20),
+                      tooltip: 'Add to group MMS',
+                      onPressed: () => _addRecipient(name, number, photoUri),
+                    ),
                     onTap: () => _selectContact(name, number, photoUri),
                   );
                 }),

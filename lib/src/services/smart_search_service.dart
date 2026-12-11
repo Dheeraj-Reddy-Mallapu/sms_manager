@@ -398,13 +398,29 @@ class SmartQueryParser {
 
     // ── 3. SENDER HINTS ──────────────────────────────────────────────────
 
-    // "from <brand>" — extract sender hint then remove "from" prefix
-    final fromRe = RegExp(r'\bfrom\s+(\w+(?:\s+\w+)?)\b');
-    final fromMatch = fromRe.firstMatch(q);
-    if (fromMatch != null) {
-      final brand = fromMatch.group(1)!.trim();
-      q = q.replaceFirst(fromMatch.group(0)!, ' ');
-      senderHints.addAll(_resolveSender(brand));
+    // "from <brand>" — check multi-word known aliases first, then single-word token
+    final multiWordAliases =
+        _senderAliases.keys.where((k) => k.contains(' ')).toList()
+          ..sort((a, b) => b.length.compareTo(a.length));
+    bool matchedFrom = false;
+    for (final alias in multiWordAliases) {
+      final re = RegExp(r'\bfrom\s+' + RegExp.escape(alias) + r'\b');
+      final m = re.firstMatch(q);
+      if (m != null) {
+        q = q.replaceFirst(m.group(0)!, ' ');
+        senderHints.addAll(_senderAliases[alias]!);
+        matchedFrom = true;
+        break;
+      }
+    }
+    if (!matchedFrom) {
+      final fromRe = RegExp(r'\bfrom\s+(\w+)\b');
+      final fromMatch = fromRe.firstMatch(q);
+      if (fromMatch != null) {
+        final brand = fromMatch.group(1)!.trim();
+        q = q.replaceFirst(fromMatch.group(0)!, ' ');
+        senderHints.addAll(_resolveSender(brand));
+      }
     }
 
     // Also check standalone brand names in the remaining query
@@ -504,7 +520,7 @@ class SmartSearchService {
     String rawQuery, [
     List<String> filterChips = const [],
   ]) async {
-    if (rawQuery.trim().isEmpty) return [];
+    if (rawQuery.trim().isEmpty && filterChips.isEmpty) return [];
 
     final intent = SmartQueryParser.parse(rawQuery);
 
@@ -548,12 +564,14 @@ class SmartSearchService {
       );
     }
 
-    // Sender hints: address matches any of the hints OR body contains sender name
+    // Sender hints: address matches any of the hints (parameterized)
     if (intent.senderHints.isNotEmpty) {
-      final parts = intent.senderHints
-          .map((h) => "m.address LIKE '%${h.replaceAll("'", "''")}%'")
-          .join(' OR ');
-      conditions.add('($parts)');
+      final parts = <String>[];
+      for (final h in intent.senderHints) {
+        parts.add('m.address LIKE ?');
+        args.add('%$h%');
+      }
+      conditions.add('(${parts.join(' OR ')})');
     }
 
     final whereExtra = conditions.isNotEmpty
@@ -584,15 +602,15 @@ class SmartSearchService {
         // FTS syntax error (e.g. user typed a partial query) — fall back to plain filter
         final fallbackConditions = List<String>.from(conditions);
         final fallbackArgs = List<dynamic>.from(args);
-        final likePattern = '%${rawQuery.replaceAll("'", "''")}%';
+        final likePattern = '%${rawQuery.trim()}%';
         fallbackConditions.add(
-          "(m.body LIKE ? OR m.address LIKE ? OR m.contactName LIKE ?)",
+          '(m.body LIKE ? OR m.address LIKE ? OR t.contactName LIKE ?)',
         );
         fallbackArgs.addAll([likePattern, likePattern, likePattern]);
         rows = await _plainQuery(fallbackConditions, fallbackArgs, db);
       }
     } else if (conditions.isNotEmpty) {
-      // No keyword query — pure filter (date range / unread / sender)
+      // No keyword query — pure filter (date range / unread / sender / chips)
       rows = await _plainQuery(conditions, args, db);
     } else {
       // Nothing parsed — return empty rather than dumping all messages
@@ -624,6 +642,7 @@ class SmartSearchService {
         : '';
     return await db.rawQuery('''
       SELECT m.* FROM messages m
+      LEFT JOIN threads t ON m.threadId = t.id
       $whereClause
       ORDER BY m.date DESC
       LIMIT 150

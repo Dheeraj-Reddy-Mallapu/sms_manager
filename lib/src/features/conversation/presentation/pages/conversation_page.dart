@@ -61,7 +61,7 @@ class _ConversationPageState extends State<ConversationPage> {
     super.initState();
     _conversationBloc = context.read<ConversationBloc>();
     _homeBloc = context.read<HomeBloc>();
-    
+
     NativeSmsService.setActiveThread(widget.threadId);
     _scrollController.addListener(_onScroll);
     final address = widget.address ?? '';
@@ -74,7 +74,6 @@ class _ConversationPageState extends State<ConversationPage> {
       ),
     );
     // reverse:true on the ListView handles initial bottom scroll position automatically.
-
   }
 
   @override
@@ -217,9 +216,7 @@ class _ConversationPageState extends State<ConversationPage> {
         .toList();
     if (unreadIds.isEmpty) return;
 
-    _conversationBloc.add(
-      MarkVisibleAsRead(widget.threadId, unreadIds),
-    );
+    _conversationBloc.add(MarkVisibleAsRead(widget.threadId, unreadIds));
   }
 
   @override
@@ -227,6 +224,8 @@ class _ConversationPageState extends State<ConversationPage> {
     final colorScheme = Theme.of(context).colorScheme;
 
     return BlocConsumer<ConversationBloc, ConversationState>(
+      buildWhen: (prev, curr) =>
+          !(prev is ConversationLoaded && curr is ConversationError),
       listener: (context, state) {
         if (state is ConversationError) {
           ScaffoldMessenger.of(context)
@@ -703,15 +702,7 @@ class _ConversationPageState extends State<ConversationPage> {
     MessageSheet.show(
       context,
       message: message,
-      onCopy: () {
-        Clipboard.setData(ClipboardData(text: message.body));
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Copied'),
-            duration: Duration(seconds: 1),
-          ),
-        );
-      },
+      onCopy: () {},
       onForward: () {
         AppRoutes.toCompose(context, initialBody: message.body);
       },
@@ -726,17 +717,17 @@ class _ConversationPageState extends State<ConversationPage> {
   void _confirmDelete(BuildContext context, SmsMessage message) {
     showDialog(
       context: context,
-      builder: (_) => AlertDialog(
+      builder: (dialogContext) => AlertDialog(
         title: const Text('Delete message'),
         content: const Text('This will permanently delete this message.'),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () => Navigator.pop(dialogContext),
             child: const Text('Cancel'),
           ),
           FilledButton(
             onPressed: () {
-              Navigator.pop(context);
+              Navigator.pop(dialogContext);
               context.read<ConversationBloc>().add(DeleteMessage(message.id));
             },
             child: const Text('Delete'),
@@ -749,17 +740,17 @@ class _ConversationPageState extends State<ConversationPage> {
   void _deleteSelected(BuildContext context, ConversationLoaded state) {
     showDialog(
       context: context,
-      builder: (_) => AlertDialog(
+      builder: (dialogContext) => AlertDialog(
         title: Text('Delete ${state.selectedIds.length} messages'),
         content: const Text('These messages will be permanently deleted.'),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () => Navigator.pop(dialogContext),
             child: const Text('Cancel'),
           ),
           FilledButton(
             onPressed: () {
-              Navigator.pop(context);
+              Navigator.pop(dialogContext);
               for (final id in state.selectedIds) {
                 context.read<ConversationBloc>().add(DeleteMessage(id));
               }
@@ -777,19 +768,19 @@ class _ConversationPageState extends State<ConversationPage> {
       case 'delete':
         showDialog(
           context: context,
-          builder: (_) => AlertDialog(
+          builder: (dialogContext) => AlertDialog(
             title: const Text('Delete conversation'),
             content: const Text(
               'This will permanently delete the entire conversation. Are you sure?',
             ),
             actions: [
               TextButton(
-                onPressed: () => Navigator.pop(context),
+                onPressed: () => Navigator.pop(dialogContext),
                 child: const Text('Cancel'),
               ),
               FilledButton(
                 onPressed: () {
-                  Navigator.pop(context); // close dialog
+                  Navigator.pop(dialogContext); // close dialog
                   context.read<ConversationBloc>().add(
                     DeleteConversation(widget.threadId),
                   );

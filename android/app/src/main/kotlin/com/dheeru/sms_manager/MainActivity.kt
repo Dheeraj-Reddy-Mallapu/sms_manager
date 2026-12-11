@@ -68,27 +68,31 @@ class MainActivity : FlutterActivity() {
                     val ssp = uri.schemeSpecificPart ?: ""
                     val queryStartIndex = ssp.indexOf("?")
                     address = if (queryStartIndex != -1) {
+                        val rawQuery = ssp.substring(queryStartIndex + 1)
+                        val hierarchicalUri = Uri.parse("https://placeholder/?$rawQuery")
+                        val uriBody = hierarchicalUri.getQueryParameter("body")
+                        if (!uriBody.isNullOrEmpty()) {
+                            body = uriBody
+                        }
                         ssp.substring(0, queryStartIndex)
                     } else {
                         ssp
                     }
-                    
-                    // Sometimes the body is in the URI query
-                    val uriBody = uri.getQueryParameter("body")
-                    if (!uriBody.isNullOrEmpty()) {
-                        body = uriBody
-                    }
                 }
                 if (body.isEmpty()) {
-                    body = intent.getStringExtra("sms_body") 
-                        ?: intent.getStringExtra(Intent.EXTRA_TEXT) 
+                    body = intent.getStringExtra("sms_body")
+                        ?: intent.getStringExtra(Intent.EXTRA_TEXT)
                         ?: ""
                 }
             }
-            
-            // Cleanup address
-            address = address.replace("smsto:", "", ignoreCase = true)
+
+            // Cleanup address (strip longer prefixes first, then URL-decode)
+            address = Uri.decode(address)
+                .replace("mmsto:", "", ignoreCase = true)
+                .replace("smsto:", "", ignoreCase = true)
+                .replace("mms:", "", ignoreCase = true)
                 .replace("sms:", "", ignoreCase = true)
+                .trim()
 
             if (address.isNotEmpty() || body.isNotEmpty()) {
                 val data = mapOf("address" to address, "body" to body)
@@ -116,7 +120,10 @@ class MainActivity : FlutterActivity() {
                         } else {
                             // Store the result; it will be resolved in onActivityResult
                             pendingRoleResult = result
-                            requestDefaultSmsRole()
+                            if (!requestDefaultSmsRole()) {
+                                pendingRoleResult = null
+                                result.success(isDefaultSmsApp())
+                            }
                         }
                     }
                     else -> result.notImplemented()
@@ -624,13 +631,13 @@ class MainActivity : FlutterActivity() {
                                         android.provider.ContactsContract.CommonDataKinds.Phone.PHOTO_URI
                                     ),
                                     null, null,
-                                    android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " ASC LIMIT 20"
+                                    android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " ASC"
                                 )
                                 cursor?.use {
                                     val nameIdx = it.getColumnIndex(android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
                                     val numberIdx = it.getColumnIndex(android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER)
                                     val photoIdx = it.getColumnIndex(android.provider.ContactsContract.CommonDataKinds.Phone.PHOTO_URI)
-                                    while (it.moveToNext()) {
+                                    while (it.moveToNext() && contacts.size < 20) {
                                         val name = if (nameIdx >= 0) it.getString(nameIdx) ?: "" else ""
                                         val number = if (numberIdx >= 0) it.getString(numberIdx) ?: "" else ""
                                         val photo = if (photoIdx >= 0) it.getString(photoIdx) ?: "" else ""
@@ -730,24 +737,35 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun requestDefaultSmsRole() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val roleManager = getSystemService(Context.ROLE_SERVICE) as RoleManager
-            if (roleManager.isRoleAvailable(RoleManager.ROLE_SMS) &&
-                !roleManager.isRoleHeld(RoleManager.ROLE_SMS)
-            ) {
-                startActivityForResult(
-                    roleManager.createRequestRoleIntent(RoleManager.ROLE_SMS),
-                    REQUEST_CODE_SET_DEFAULT
-                )
-            }
-        } else {
-            if (Telephony.Sms.getDefaultSmsPackage(this) != packageName) {
-                val intent = Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT).apply {
-                    putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, packageName)
+    private fun requestDefaultSmsRole(): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val roleManager = getSystemService(Context.ROLE_SERVICE) as RoleManager
+                if (roleManager.isRoleAvailable(RoleManager.ROLE_SMS) &&
+                    !roleManager.isRoleHeld(RoleManager.ROLE_SMS)
+                ) {
+                    startActivityForResult(
+                        roleManager.createRequestRoleIntent(RoleManager.ROLE_SMS),
+                        REQUEST_CODE_SET_DEFAULT
+                    )
+                    true
+                } else {
+                    false
                 }
-                startActivityForResult(intent, REQUEST_CODE_SET_DEFAULT)
+            } else {
+                if (Telephony.Sms.getDefaultSmsPackage(this) != packageName) {
+                    val intent = Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT).apply {
+                        putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, packageName)
+                    }
+                    startActivityForResult(intent, REQUEST_CODE_SET_DEFAULT)
+                    true
+                } else {
+                    false
+                }
             }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to request default SMS role", e)
+            false
         }
     }
 }

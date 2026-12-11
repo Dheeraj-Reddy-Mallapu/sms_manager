@@ -54,7 +54,7 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   void _submitSearch(String query) {
-    if (query.trim().isNotEmpty) {
+    if (query.trim().isNotEmpty || _selectedFilters.isNotEmpty) {
       context.read<SearchBloc>().add(
         PerformSearch(query.trim(), filters: List.from(_selectedFilters)),
       );

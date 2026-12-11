@@ -10,23 +10,37 @@ import androidx.core.app.NotificationManagerCompat
 class SmsMarkReadReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val address = intent.getStringExtra("address")
+        val threadId = intent.getLongExtra("thread_id", -1L)
         val notificationId = intent.getIntExtra("notification_id", -1)
 
-        if (address != null) {
-            try {
-                // Mark all unread messages from this address as read in Telephony provider
-                val values = ContentValues().apply {
-                    put(Telephony.Sms.READ, 1)
+        if (threadId != -1L || address != null) {
+            val pendingResult = goAsync()
+            Thread {
+                try {
+                    val values = ContentValues().apply {
+                        put(Telephony.Sms.READ, 1)
+                    }
+                    if (threadId != -1L) {
+                        context.contentResolver.update(
+                            Telephony.Sms.Inbox.CONTENT_URI,
+                            values,
+                            "${Telephony.Sms.THREAD_ID} = ? AND ${Telephony.Sms.READ} = 0",
+                            arrayOf(threadId.toString())
+                        )
+                    } else if (address != null) {
+                        context.contentResolver.update(
+                            Telephony.Sms.Inbox.CONTENT_URI,
+                            values,
+                            "${Telephony.Sms.ADDRESS} = ? AND ${Telephony.Sms.READ} = 0",
+                            arrayOf(address)
+                        )
+                    }
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                } finally {
+                    pendingResult.finish()
                 }
-                context.contentResolver.update(
-                    Telephony.Sms.Inbox.CONTENT_URI,
-                    values,
-                    "${Telephony.Sms.ADDRESS} = ? AND ${Telephony.Sms.READ} = 0",
-                    arrayOf(address)
-                )
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
+            }.start()
         }
 
         if (notificationId != -1) {

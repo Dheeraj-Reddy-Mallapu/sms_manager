@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
+import 'package:sms_manager/src/services/intent_service.dart';
 import 'package:sms_manager/src/services/native_sms_service.dart';
 
 class SplashPage extends StatefulWidget {
@@ -26,6 +27,7 @@ class _SplashPageState extends State<SplashPage> {
 
     if (mounted) {
       context.go('/home');
+      IntentService.markAppReady();
     }
   }
 

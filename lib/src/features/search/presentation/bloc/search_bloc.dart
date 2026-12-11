@@ -16,7 +16,7 @@ class SearchBloc extends Bloc<SearchEvent, SearchState> {
     PerformSearch event,
     Emitter<SearchState> emit,
   ) async {
-    if (event.query.trim().isEmpty) {
+    if (event.query.trim().isEmpty && event.filters.isEmpty) {
       emit(SearchInitial());
       return;
     }

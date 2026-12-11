@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 
@@ -45,6 +47,7 @@ class _TimelineScrollbarState extends State<TimelineScrollbar>
   late final AnimationController _fadeCtrl;
   late final Animation<double> _fadeAnim;
   bool _isScrolling = false;
+  Timer? _hideTimer;
 
   @override
   void initState() {
@@ -70,9 +73,23 @@ class _TimelineScrollbarState extends State<TimelineScrollbar>
 
   @override
   void dispose() {
+    _hideTimer?.cancel();
     widget.controller.removeListener(_onScroll);
     _fadeCtrl.dispose();
     super.dispose();
+  }
+
+  void _scheduleHide(Duration delay) {
+    _hideTimer?.cancel();
+    _hideTimer = Timer(delay, () {
+      if (mounted && !_isDragging) {
+        _fadeCtrl.reverse().then((_) {
+          if (mounted && !_isDragging) {
+            setState(() => _isScrolling = false);
+          }
+        });
+      }
+    });
   }
 
   void _onScroll() {
@@ -88,13 +105,7 @@ class _TimelineScrollbarState extends State<TimelineScrollbar>
     });
     _fadeCtrl.forward();
     // Hide label 1.5s after scrolling stops
-    Future.delayed(const Duration(milliseconds: 1500), () {
-      if (mounted && !_isDragging) {
-        _fadeCtrl.reverse().then((_) {
-          if (mounted) setState(() => _isScrolling = false);
-        });
-      }
-    });
+    _scheduleHide(const Duration(milliseconds: 1500));
   }
 
   void _onDragUpdate(DragUpdateDetails details, BoxConstraints constraints) {
@@ -105,6 +116,7 @@ class _TimelineScrollbarState extends State<TimelineScrollbar>
       _fraction = displayFraction;
       _isDragging = true;
     });
+    _hideTimer?.cancel();
     _fadeCtrl.forward();
 
     // Jump scroll: for reversed lists, fraction=1 (bottom of track) = pixels=0 (newest)
@@ -119,13 +131,7 @@ class _TimelineScrollbarState extends State<TimelineScrollbar>
 
   void _onDragEnd(DragEndDetails _) {
     setState(() => _isDragging = false);
-    Future.delayed(const Duration(milliseconds: 800), () {
-      if (mounted) {
-        _fadeCtrl.reverse().then((_) {
-          if (mounted) setState(() => _isScrolling = false);
-        });
-      }
-    });
+    _scheduleHide(const Duration(milliseconds: 800));
   }
 
   @override

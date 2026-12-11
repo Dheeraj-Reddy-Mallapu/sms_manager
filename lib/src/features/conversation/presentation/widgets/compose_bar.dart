@@ -34,6 +34,7 @@ class _ComposeBarState extends State<ComposeBar> {
   final _focusNode = FocusNode();
   int _charCount = 0;
   Timer? _debounce;
+  bool _suppressDraftListener = false;
 
   static const _smsLimit = 160;
   static const _multipartLimit = 153; // GSM-7 chars per part when multipart
@@ -47,6 +48,8 @@ class _ComposeBarState extends State<ComposeBar> {
       final text = _controller.text;
       setState(() => _charCount = text.length);
 
+      if (_suppressDraftListener) return;
+
       if (_debounce?.isActive ?? false) _debounce!.cancel();
       _debounce = Timer(const Duration(milliseconds: 1000), () {
         NativeSmsService.saveDraft(widget.address, text);
@@ -56,14 +59,17 @@ class _ComposeBarState extends State<ComposeBar> {
 
   Future<void> _loadDraft() async {
     final savedDraft = await NativeSmsService.getDraft(widget.address);
-    if (mounted) {
-      if (savedDraft.isNotEmpty) {
-        _controller.text = savedDraft;
-        _charCount = savedDraft.length;
-      } else if (widget.initialBody != null && widget.initialBody!.isNotEmpty) {
-        _controller.text = widget.initialBody!;
-        _charCount = widget.initialBody!.length;
-      }
+    if (!mounted) return;
+    final hasInitialBody =
+        widget.initialBody != null && widget.initialBody!.isNotEmpty;
+    final textToLoad = hasInitialBody
+        ? widget.initialBody!
+        : (savedDraft.isNotEmpty ? savedDraft : null);
+    if (textToLoad != null) {
+      _suppressDraftListener = true;
+      _controller.text = textToLoad;
+      _charCount = textToLoad.length;
+      _suppressDraftListener = false;
     }
   }
 
@@ -82,9 +88,12 @@ class _ComposeBarState extends State<ComposeBar> {
     final text = _controller.text.trim();
     if (text.isEmpty || widget.isSending) return;
     HapticFeedback.lightImpact();
+    _debounce?.cancel();
     widget.onSend(text);
     NativeSmsService.deleteDraft(widget.address);
+    _suppressDraftListener = true;
     _controller.clear();
+    _suppressDraftListener = false;
     setState(() => _charCount = 0);
   }
 

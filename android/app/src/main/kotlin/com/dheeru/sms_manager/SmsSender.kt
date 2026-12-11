@@ -42,42 +42,62 @@ object SmsSender {
             
             val uri = context.contentResolver.insert(Telephony.Sms.Outbox.CONTENT_URI, values)
 
-            val intent = Intent(context, SmsSentReceiver::class.java)
-            intent.action = "com.dheeru.sms_manager.SMS_SENT"
-            intent.putExtra("message_uri", uri?.toString() ?: "")
-            
-            val requestCode = uri?.lastPathSegment?.toIntOrNull() ?: System.currentTimeMillis().toInt()
-            val sentIntent = PendingIntent.getBroadcast(
-                context,
-                requestCode,
-                intent,
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            )
-
-            val deliveryIntentObj = Intent(context, SmsDeliveredReceiver::class.java)
-            deliveryIntentObj.action = "com.dheeru.sms_manager.SMS_DELIVERED"
-            deliveryIntentObj.putExtra("message_uri", uri?.toString() ?: "")
-            val deliveryIntent = PendingIntent.getBroadcast(
-                context,
-                requestCode,
-                deliveryIntentObj,
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            )
+            val baseRequestCode = uri?.lastPathSegment?.toIntOrNull() ?: (System.currentTimeMillis().toInt() and 0x00FFFFFF)
+            val messageUriString = uri?.toString() ?: ""
 
             val parts = smsManager.divideMessage(body)
-            if (parts.size == 1) {
+            if (parts.size <= 1) {
+                val sentIntent = PendingIntent.getBroadcast(
+                    context,
+                    baseRequestCode,
+                    Intent(context, SmsSentReceiver::class.java).apply {
+                        action = "com.dheeru.sms_manager.SMS_SENT"
+                        putExtra("message_uri", messageUriString)
+                    },
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                )
+                val deliveryIntent = PendingIntent.getBroadcast(
+                    context,
+                    baseRequestCode,
+                    Intent(context, SmsDeliveredReceiver::class.java).apply {
+                        action = "com.dheeru.sms_manager.SMS_DELIVERED"
+                        putExtra("message_uri", messageUriString)
+                    },
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                )
                 smsManager.sendTextMessage(address, null, body, sentIntent, deliveryIntent)
             } else {
-                val sentIntents = ArrayList<PendingIntent>()
-                val deliveryIntents = ArrayList<PendingIntent>()
+                val sentIntents = ArrayList<PendingIntent>(parts.size)
+                val deliveryIntents = ArrayList<PendingIntent>(parts.size)
                 for (i in parts.indices) {
-                    sentIntents.add(sentIntent)
-                    deliveryIntents.add(deliveryIntent)
+                    val partReqCode = baseRequestCode * 100 + i
+                    sentIntents.add(
+                        PendingIntent.getBroadcast(
+                            context,
+                            partReqCode,
+                            Intent(context, SmsSentReceiver::class.java).apply {
+                                action = "com.dheeru.sms_manager.SMS_SENT"
+                                putExtra("message_uri", messageUriString)
+                            },
+                            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                        )
+                    )
+                    deliveryIntents.add(
+                        PendingIntent.getBroadcast(
+                            context,
+                            partReqCode,
+                            Intent(context, SmsDeliveredReceiver::class.java).apply {
+                                action = "com.dheeru.sms_manager.SMS_DELIVERED"
+                                putExtra("message_uri", messageUriString)
+                            },
+                            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                        )
+                    )
                 }
                 smsManager.sendMultipartTextMessage(address, null, parts, sentIntents, deliveryIntents)
             }
 
-            return uri?.lastPathSegment?.toIntOrNull() ?: -1
+            return uri?.lastPathSegment?.toIntOrNull() ?: 0
         } catch (e: Exception) {
             Log.e(TAG, "Failed to send SMS natively", e)
             throw e

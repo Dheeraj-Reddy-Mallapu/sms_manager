@@ -54,6 +54,7 @@ class _HomePageState extends State<HomePage> {
       backgroundColor: colorScheme.surface,
       body: SafeArea(
         child: BlocConsumer<HomeBloc, HomeState>(
+          buildWhen: (prev, curr) => !(prev is HomeLoaded && curr is HomeError),
           listener: (context, state) {
             if (state is HomeError) {
               ScaffoldMessenger.of(context)
@@ -310,8 +311,9 @@ class _HomePageState extends State<HomePage> {
               label: Text(category),
               selected: isSelected,
               onSelected: (selected) {
-                if (selected)
+                if (selected) {
                   context.read<HomeBloc>().add(ChangeCategoryFilter(category));
+                }
               },
               backgroundColor: colorScheme.surfaceContainerHighest,
               selectedColor: colorScheme.primary,
@@ -367,8 +369,9 @@ class _HomePageState extends State<HomePage> {
 
     final todaysShopping = threads.where((t) {
       if (!t.categoryList.contains('Shopping') &&
-          !t.categoryList.contains('Travel'))
+          !t.categoryList.contains('Travel')) {
         return false;
+      }
       return DateTime.fromMillisecondsSinceEpoch(t.date).isAfter(startOfToday);
     }).toList();
 
@@ -498,11 +501,8 @@ class _HomePageState extends State<HomePage> {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
-        onTap: () => AppRoutes.toConversation(
-          context,
-          thread,
-          targetDate: thread.date,
-        ),
+        onTap: () =>
+            AppRoutes.toConversation(context, thread, targetDate: thread.date),
         child: Padding(
           padding: const EdgeInsets.all(16.0),
           child: Column(
@@ -825,7 +825,25 @@ class _HomePageState extends State<HomePage> {
                                               '🔗 Open Link',
                                               style: TextStyle(fontSize: 11),
                                             ),
-                                            onPressed: () {},
+                                            onPressed: () async {
+                                              var rawUrl = ext.url!;
+                                              if (!rawUrl.startsWith(
+                                                    'http://',
+                                                  ) &&
+                                                  !rawUrl.startsWith(
+                                                    'https://',
+                                                  )) {
+                                                rawUrl = 'https://$rawUrl';
+                                              }
+                                              final uri = Uri.tryParse(rawUrl);
+                                              if (uri != null) {
+                                                await launchUrl(
+                                                  uri,
+                                                  mode: LaunchMode
+                                                      .externalApplication,
+                                                );
+                                              }
+                                            },
                                             padding: EdgeInsets.zero,
                                             visualDensity:
                                                 VisualDensity.compact,
@@ -931,19 +949,19 @@ class _HomePageState extends State<HomePage> {
                   Navigator.pop(sheetContext);
                   showDialog(
                     context: context,
-                    builder: (_) => AlertDialog(
+                    builder: (dialogContext) => AlertDialog(
                       title: const Text('Mark all as read?'),
                       content: const Text(
                         'This will mark all messages as read.',
                       ),
                       actions: [
                         TextButton(
-                          onPressed: () => Navigator.pop(context),
+                          onPressed: () => Navigator.pop(dialogContext),
                           child: const Text('Cancel'),
                         ),
                         FilledButton(
                           onPressed: () {
-                            Navigator.pop(context);
+                            Navigator.pop(dialogContext);
                             context.read<HomeBloc>().add(const MarkAllAsRead());
                           },
                           child: const Text('Mark Read'),
@@ -1079,7 +1097,7 @@ class _HomePageState extends State<HomePage> {
                                   child: const Text('Licenses'),
                                 ),
                                 TextButton(
-                                  onPressed: () => Navigator.pop(context),
+                                  onPressed: () => Navigator.pop(dialogContext),
                                   child: const Text('Close'),
                                 ),
                               ],
@@ -1099,7 +1117,9 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _handleExportBackup(BuildContext context) async {
+    bool isDialogOpen = false;
     try {
+      isDialogOpen = true;
       showDialog(
         context: context,
         barrierDismissible: false,
@@ -1115,39 +1135,52 @@ class _HomePageState extends State<HomePage> {
       );
       final path = await NativeSmsService.exportBackup();
       if (!context.mounted) return;
-      Navigator.pop(context); // Close dialog
-      
+      if (isDialogOpen) {
+        Navigator.of(context, rootNavigator: true).pop();
+        isDialogOpen = false;
+      }
+
       if (path != null) {
-        // ignore: deprecated_member_use
-        await Share.shareXFiles([XFile(path)], subject: 'SMS Backup');
+        await SharePlus.instance.share(
+          ShareParams(files: [XFile(path)], subject: 'SMS Backup'),
+        );
       } else {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Failed to generate backup')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Failed to generate backup')),
+        );
       }
     } catch (e) {
-      if (context.mounted) Navigator.pop(context);
-      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
+      if (context.mounted && isDialogOpen) {
+        Navigator.of(context, rootNavigator: true).pop();
+        isDialogOpen = false;
+      }
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Error: $e')));
+      }
     }
   }
 
   Future<void> _handleRestoreBackup(BuildContext context) async {
+    bool isDialogOpen = false;
     try {
       final isDefault = await NativeSmsService.isDefaultSmsApp();
       if (!isDefault) {
         if (!context.mounted) return;
         final wantToSet = await showDialog<bool>(
           context: context,
-          builder: (_) => AlertDialog(
+          builder: (dialogContext) => AlertDialog(
             title: const Text('Default SMS App Required'),
             content: const Text(
               'To restore messages, SMS Manager must temporarily be set as your default SMS app. You can change it back later.',
             ),
             actions: [
               TextButton(
-                onPressed: () => Navigator.pop(context, false),
+                onPressed: () => Navigator.pop(dialogContext, false),
                 child: const Text('Cancel'),
               ),
               FilledButton(
-                onPressed: () => Navigator.pop(context, true),
+                onPressed: () => Navigator.pop(dialogContext, true),
                 child: const Text('Set as Default'),
               ),
             ],
@@ -1173,6 +1206,7 @@ class _HomePageState extends State<HomePage> {
 
       if (result != null && result.path != null) {
         if (!context.mounted) return;
+        isDialogOpen = true;
         showDialog(
           context: context,
           barrierDismissible: false,
@@ -1189,37 +1223,44 @@ class _HomePageState extends State<HomePage> {
 
         final count = await NativeSmsService.restoreBackup(result.path!);
         if (!context.mounted) return;
-        Navigator.pop(context); // Close dialog
+        if (isDialogOpen) {
+          Navigator.of(context, rootNavigator: true).pop();
+          isDialogOpen = false;
+        }
 
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Restored $count new messages successfully!')),
         );
-        // Force sync to load restored messages
+        // Force full sync to load restored historical messages
         context.read<HomeBloc>().add(const LoadThreads(forceSync: true));
       }
     } catch (e) {
-      if (context.mounted) Navigator.pop(context);
+      if (context.mounted && isDialogOpen) {
+        Navigator.of(context, rootNavigator: true).pop();
+        isDialogOpen = false;
+      }
       if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Restore failed: $e')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Restore failed: $e')));
     }
   }
 
   void _showDeleteSelectionDialog(BuildContext context, HomeLoaded state) {
     showDialog(
       context: context,
-      builder: (_) => AlertDialog(
+      builder: (dialogContext) => AlertDialog(
         title: Text('Delete ${state.selectedThreadIds.length} conversations?'),
         content: const Text(
           'This will permanently delete the selected conversations and all their messages. Are you sure?',
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () => Navigator.pop(dialogContext),
             child: const Text('Cancel'),
           ),
           FilledButton(
             onPressed: () {
-              Navigator.pop(context);
+              Navigator.pop(dialogContext);
               context.read<HomeBloc>().add(const DeleteSelectedThreads());
             },
             child: const Text('Delete'),

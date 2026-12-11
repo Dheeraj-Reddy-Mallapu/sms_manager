@@ -56,7 +56,7 @@ object SmsFetcher {
                 if (tid !in threadData) {
                     val rawBody = c.getString(bodyIdx) ?: ""
                     val isDraft = c.getInt(typeIdx) == Telephony.Sms.MESSAGE_TYPE_DRAFT
-                    val snippet = if (isDraft) "[Draft] \$rawBody" else rawBody
+                    val snippet = if (isDraft) "[Draft] $rawBody" else rawBody
                     
                     threadOrder.add(tid)
                     threadData[tid] = mutableMapOf(
@@ -77,15 +77,6 @@ object SmsFetcher {
                         threadData[tid]!!["unreadCount"] = (threadData[tid]!!["unreadCount"] as Int) + 1
                     }
                     threadData[tid]!!["messageCount"] = (threadData[tid]!!["messageCount"] as Int) + 1
-                }
-
-                // Stop early once we've seen enough threads (offset + limit)
-                if (threadOrder.size >= offset + limit && threadData.values.all {
-                    (it["messageCount"] as Int) > 0 || threadOrder.indexOf(it["id"]) < threadOrder.size - 1
-                }) {
-                    // We've collected all threads we need; but continue to count remaining messages
-                    // Stop only if we are well past our needed threads to avoid counting thousands of msgs
-                    if (threadOrder.size >= offset + limit + 20) break
                 }
             }
         } ?: Log.e(TAG, "SMS content resolver returned null")
@@ -122,69 +113,90 @@ object SmsFetcher {
     }
 
     /**
-     * Delta sync: fetches thread summaries for threads that have new activity since a given timestamp.
-     * Uses DATE > timestamp to quickly find updated threads.
+     * Delta sync: fetches full thread summaries for threads that have new activity since a given timestamp.
+     * Finds updated thread IDs via DATE > timestamp, then aggregates all messages for those threads
+     * so messageCount, unreadCount, and read state remain accurate.
      */
     fun fetchThreadsSince(context: Context, timestamp: Long, limit: Int = 1000): List<Map<String, Any?>> {
-        val threadOrder = mutableListOf<Long>()
-        val threadData  = mutableMapOf<Long, MutableMap<String, Any?>>()
+        val updatedThreadIds = LinkedHashSet<Long>()
 
-        val smsCursor = context.contentResolver.query(
+        context.contentResolver.query(
             Telephony.Sms.CONTENT_URI,
-            arrayOf(
-                Telephony.Sms._ID,
-                Telephony.Sms.THREAD_ID,
-                Telephony.Sms.ADDRESS,
-                Telephony.Sms.BODY,
-                Telephony.Sms.DATE,
-                Telephony.Sms.READ,
-                Telephony.Sms.TYPE
-            ),
+            arrayOf(Telephony.Sms.THREAD_ID),
             "${Telephony.Sms.DATE} > ?",
             arrayOf(timestamp.toString()),
             "${Telephony.Sms.DATE} DESC"
-        )
-
-        smsCursor?.use { c ->
-            val idIdx       = c.getColumnIndexOrThrow(Telephony.Sms._ID)
+        )?.use { c ->
             val threadIdIdx = c.getColumnIndexOrThrow(Telephony.Sms.THREAD_ID)
-            val addressIdx  = c.getColumnIndexOrThrow(Telephony.Sms.ADDRESS)
-            val bodyIdx     = c.getColumnIndexOrThrow(Telephony.Sms.BODY)
-            val dateIdx     = c.getColumnIndexOrThrow(Telephony.Sms.DATE)
-            val readIdx     = c.getColumnIndexOrThrow(Telephony.Sms.READ)
-            val typeIdx     = c.getColumnIndexOrThrow(Telephony.Sms.TYPE)
-
-            while (c.moveToNext()) {
-                val tid = c.getLong(threadIdIdx)
-
-                if (tid !in threadData) {
-                    val rawBody = c.getString(bodyIdx) ?: ""
-                    val isDraft = c.getInt(typeIdx) == Telephony.Sms.MESSAGE_TYPE_DRAFT
-                    val snippet = if (isDraft) "[Draft] $rawBody" else rawBody
-
-                    threadOrder.add(tid)
-                    threadData[tid] = mutableMapOf(
-                        "id"           to tid,
-                        "recipientIds" to "",
-                        "address"      to (c.getString(addressIdx) ?: ""),
-                        "snippet"      to snippet,
-                        "date"         to c.getLong(dateIdx),
-                        "read"         to c.getInt(readIdx),
-                        "messageCount" to 1,
-                        "hasUnread"    to (c.getInt(readIdx) == 0),
-                        "unreadCount"  to if (c.getInt(readIdx) == 0) 1 else 0
-                    )
-                } else {
-                    if (c.getInt(readIdx) == 0) {
-                        threadData[tid]!!["hasUnread"] = true
-                        threadData[tid]!!["unreadCount"] = (threadData[tid]!!["unreadCount"] as Int) + 1
-                    }
-                    threadData[tid]!!["messageCount"] = (threadData[tid]!!["messageCount"] as Int) + 1
-                }
+            while (c.moveToNext() && updatedThreadIds.size < limit) {
+                updatedThreadIds.add(c.getLong(threadIdIdx))
             }
         } ?: Log.e(TAG, "SMS content resolver returned null for fetchThreadsSince")
 
-        // Finalize read status
+        if (updatedThreadIds.isEmpty()) return emptyList()
+
+        val threadOrder = mutableListOf<Long>()
+        val threadData = mutableMapOf<Long, MutableMap<String, Any?>>()
+
+        // Query in chunks of 500 thread IDs to stay well below SQLite bind-parameter limits (999)
+        for (chunk in updatedThreadIds.chunked(500)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            val args = chunk.map { it.toString() }.toTypedArray()
+
+            context.contentResolver.query(
+                Telephony.Sms.CONTENT_URI,
+                arrayOf(
+                    Telephony.Sms._ID,
+                    Telephony.Sms.THREAD_ID,
+                    Telephony.Sms.ADDRESS,
+                    Telephony.Sms.BODY,
+                    Telephony.Sms.DATE,
+                    Telephony.Sms.READ,
+                    Telephony.Sms.TYPE
+                ),
+                "${Telephony.Sms.THREAD_ID} IN ($placeholders)",
+                args,
+                "${Telephony.Sms.DATE} DESC"
+            )?.use { c ->
+                val threadIdIdx = c.getColumnIndexOrThrow(Telephony.Sms.THREAD_ID)
+                val addressIdx  = c.getColumnIndexOrThrow(Telephony.Sms.ADDRESS)
+                val bodyIdx     = c.getColumnIndexOrThrow(Telephony.Sms.BODY)
+                val dateIdx     = c.getColumnIndexOrThrow(Telephony.Sms.DATE)
+                val readIdx     = c.getColumnIndexOrThrow(Telephony.Sms.READ)
+                val typeIdx     = c.getColumnIndexOrThrow(Telephony.Sms.TYPE)
+
+                while (c.moveToNext()) {
+                    val tid = c.getLong(threadIdIdx)
+                    if (tid !in threadData) {
+                        val rawBody = c.getString(bodyIdx) ?: ""
+                        val isDraft = c.getInt(typeIdx) == Telephony.Sms.MESSAGE_TYPE_DRAFT
+                        val snippet = if (isDraft) "[Draft] $rawBody" else rawBody
+
+                        threadOrder.add(tid)
+                        threadData[tid] = mutableMapOf(
+                            "id"           to tid,
+                            "recipientIds" to "",
+                            "address"      to (c.getString(addressIdx) ?: ""),
+                            "snippet"      to snippet,
+                            "date"         to c.getLong(dateIdx),
+                            "read"         to c.getInt(readIdx),
+                            "messageCount" to 1,
+                            "hasUnread"    to (c.getInt(readIdx) == 0),
+                            "unreadCount"  to if (c.getInt(readIdx) == 0) 1 else 0
+                        )
+                    } else {
+                        if (c.getInt(readIdx) == 0) {
+                            threadData[tid]!!["hasUnread"] = true
+                            threadData[tid]!!["unreadCount"] = (threadData[tid]!!["unreadCount"] as Int) + 1
+                        }
+                        threadData[tid]!!["messageCount"] = (threadData[tid]!!["messageCount"] as Int) + 1
+                    }
+                }
+            }
+        }
+
+        // Finalize read status and sort newest first
+        threadOrder.sortByDescending { threadData[it]!!["date"] as Long }
         threadOrder.forEach { tid ->
             val data = threadData[tid]!!
             data["read"] = if (data["hasUnread"] as Boolean) 0 else 1
@@ -198,7 +210,7 @@ object SmsFetcher {
             .distinct()
 
         val contactMap = batchLookupContacts(context, addresses)
-        
+
         return threadOrder.map { tid ->
             val data    = threadData[tid]!!
             val address = data["address"] as? String ?: ""
@@ -283,11 +295,13 @@ object SmsFetcher {
             val dateIdx     = c.getColumnIndexOrThrow(Telephony.Sms.DATE)
             val readIdx     = c.getColumnIndexOrThrow(Telephony.Sms.READ)
             val typeIdx     = c.getColumnIndexOrThrow(Telephony.Sms.TYPE)
-            val subIdIdx    = c.getColumnIndexOrThrow(Telephony.Sms.SUBSCRIPTION_ID)
-            val statusIdx   = c.getColumnIndexOrThrow(Telephony.Sms.STATUS)
+            val subIdIdx    = c.getColumnIndex(Telephony.Sms.SUBSCRIPTION_ID)
+            val statusIdx   = c.getColumnIndex(Telephony.Sms.STATUS)
 
             var count = 0
             while (c.moveToNext() && count < limit) {
+                val subId = if (subIdIdx >= 0 && !c.isNull(subIdIdx)) c.getInt(subIdIdx) else -1
+                val status = if (statusIdx >= 0 && !c.isNull(statusIdx)) c.getInt(statusIdx) else -1
                 messages.add(mapOf(
                     "id"             to c.getLong(idIdx),
                     "threadId"       to c.getLong(threadIdIdx),
@@ -296,8 +310,8 @@ object SmsFetcher {
                     "date"           to c.getLong(dateIdx),
                     "read"           to c.getInt(readIdx),
                     "type"           to c.getInt(typeIdx),
-                    "subscriptionId" to c.getInt(subIdIdx),
-                    "status"         to c.getInt(statusIdx)
+                    "subscriptionId" to subId,
+                    "status"         to status
                 ))
                 count++
             }

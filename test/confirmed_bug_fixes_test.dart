@@ -1,0 +1,68 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sms_manager/src/core/utils/date_formatter.dart';
+import 'package:sms_manager/src/data/models/sms_message.dart';
+import 'package:sms_manager/src/services/smart_search_service.dart';
+
+void main() {
+  group('DateFormatter calendar-day checks', () {
+    test('yesterday late night is not treated as Today', () {
+      final now = DateTime.now();
+      final yesterdayLate = DateTime(
+        now.year,
+        now.month,
+        now.day,
+      ).subtract(const Duration(minutes: 1));
+      final ms = yesterdayLate.millisecondsSinceEpoch;
+
+      expect(DateFormatter.formatTimelineDate(ms), 'Yesterday');
+      // formatShortDate returns weekday name when diff == 1, not time of day
+      expect(DateFormatter.formatShortDate(ms), isNot(contains(':')));
+    });
+
+    test('today earlier returns Today and time string', () {
+      final now = DateTime.now();
+      final startOfToday = DateTime(now.year, now.month, now.day);
+      final ms = startOfToday.millisecondsSinceEpoch;
+
+      expect(DateFormatter.formatTimelineDate(ms), 'Today');
+      expect(DateFormatter.formatShortDate(ms), contains(':'));
+    });
+  });
+
+  group('SmartQueryParser sender hints', () {
+    test('single-word "from <brand>" does not swallow following keyword', () {
+      final intent = SmartQueryParser.parse('from sbi otp');
+      expect(intent.senderHints, contains('SBI'));
+      expect(intent.ftsQuery, contains('otp*'));
+    });
+
+    test('multi-word "from <brand>" resolves known alias cleanly', () {
+      final intent = SmartQueryParser.parse('from yes bank otp');
+      expect(intent.senderHints, containsAll(['YESBNK', 'YES']));
+      expect(intent.ftsQuery, contains('otp*'));
+    });
+  });
+
+  group('SmsMessage.copyWith', () {
+    test('preserves status when updating read or isStarred', () {
+      const msg = SmsMessage(
+        id: 1,
+        threadId: 10,
+        address: '+1234567890',
+        body: 'Hello',
+        date: 1700000000000,
+        read: false,
+        type: 2,
+        status: 0,
+      );
+
+      final readMsg = msg.copyWith(read: true);
+      expect(readMsg.status, 0);
+      expect(readMsg.isDelivered, isTrue);
+
+      final starredMsg = readMsg.copyWith(isStarred: true);
+      expect(starredMsg.status, 0);
+      expect(starredMsg.isStarred, isTrue);
+    });
+  });
+}

@@ -39,7 +39,9 @@ class _SmartAvatarState extends State<SmartAvatar> {
   void didUpdateWidget(SmartAvatar oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.thread?.id != oldWidget.thread?.id ||
-        widget.overrideAddress != oldWidget.overrideAddress) {
+        widget.overrideAddress != oldWidget.overrideAddress ||
+        widget.overrideContactPhotoUri != oldWidget.overrideContactPhotoUri ||
+        widget.thread?.contactPhotoUri != oldWidget.thread?.contactPhotoUri) {
       _photoBytes = null;
       _loadPhoto();
     }

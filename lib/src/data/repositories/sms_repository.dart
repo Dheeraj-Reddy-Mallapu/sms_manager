@@ -69,7 +69,9 @@ class SmsRepository {
       limit: limit,
       offset: offset,
     );
-    final threads = nativeData.map((raw) => _parseAndClassifyThread(raw)).toList();
+    final threads = nativeData
+        .map((raw) => _parseAndClassifyThread(raw))
+        .toList();
     if (threads.isNotEmpty) {
       await _db.upsertThreads(threads);
     }
@@ -83,29 +85,44 @@ class SmsRepository {
     return await _fetchAndCacheThreads(limit: limit, offset: offset);
   }
 
-  Future<void> smartSync({int maxLimit = 10000, int chunkSize = 100}) async {
+  Future<void> smartSync({
+    int maxLimit = 10000,
+    int chunkSize = 100,
+    bool forceFull = false,
+  }) async {
     await for (final _ in syncThreadsPaginated(
       maxLimit: maxLimit,
       chunkSize: chunkSize,
+      forceFull: forceFull,
     )) {}
   }
 
   Stream<List<SmsThread>> syncThreadsPaginated({
     int maxLimit = 10000,
     int chunkSize = 100,
+    bool forceFull = false,
   }) async* {
-    final fullSyncCompleted = await getFullSyncCompleted();
+    final fullSyncCompleted = forceFull ? false : await getFullSyncCompleted();
 
     if (!fullSyncCompleted) {
-      // ── First launch: full paginated sync ──────────────────────────────
+      // ── First launch or forced full sync: fetch all threads & reconcile ──
       try {
+        final seenThreadIds = <int>{};
         for (int offset = 0; offset < maxLimit; offset += chunkSize) {
           final chunk = await _fetchAndCacheThreads(
             limit: chunkSize,
             offset: offset,
           );
+          for (final t in chunk) {
+            seenThreadIds.add(t.id);
+          }
           yield await _db.getThreads(limit: maxLimit);
           if (chunk.length < chunkSize) break;
+        }
+
+        if (seenThreadIds.isNotEmpty) {
+          await _db.pruneDeletedThreads(seenThreadIds);
+          yield await _db.getThreads(limit: maxLimit);
         }
 
         await setFullSyncCompleted(true);
@@ -139,7 +156,9 @@ class SmsRepository {
       final lastSync = await getLastSyncTimestamp();
       try {
         final nativeData = await NativeSmsService.fetchThreadsSince(lastSync);
-        final threads = nativeData.map((raw) => _parseAndClassifyThread(raw)).toList();
+        final threads = nativeData
+            .map((raw) => _parseAndClassifyThread(raw))
+            .toList();
 
         if (threads.isNotEmpty) {
           await _db.upsertThreads(threads);
@@ -227,18 +246,42 @@ class SmsRepository {
   Future<void> upsertThreadFromIncomingSms(
     Map<String, dynamic> incomingEvent,
   ) async {
+    final address = incomingEvent['address'] as String? ?? '';
+    final eventThreadId = (incomingEvent['threadId'] as num?)?.toInt();
     final allThreads = await NativeSmsService.fetchThreads(
-      limit: 10,
+      limit: 15,
       offset: 0,
     );
-    final address = incomingEvent['address'] as String? ?? '';
     final matched = allThreads.where((t) {
-      return (t['address'] as String? ?? '') == address;
+      if (eventThreadId != null &&
+          (t['id'] as num?)?.toInt() == eventThreadId) {
+        return true;
+      }
+      final tAddr = t['address'] as String? ?? '';
+      return _addressesMatch(tAddr, address);
     }).toList();
     if (matched.isNotEmpty) {
       final thread = _parseAndClassifyThread(matched.first);
       await _db.upsertThread(thread);
+      // Also sync recent messages for this thread so search & cache stay current
+      await getMessages(thread.id, limit: 20, offset: 0, forceSync: true);
     }
+  }
+
+  static bool _addressesMatch(String a, String b) {
+    if (a == b) return true;
+    final digitsA = a.replaceAll(RegExp(r'\D'), '');
+    final digitsB = b.replaceAll(RegExp(r'\D'), '');
+    if (digitsA.length >= 7 && digitsB.length >= 7) {
+      final tailA = digitsA.length > 10
+          ? digitsA.substring(digitsA.length - 10)
+          : digitsA;
+      final tailB = digitsB.length > 10
+          ? digitsB.substring(digitsB.length - 10)
+          : digitsB;
+      return tailA == tailB;
+    }
+    return a.toLowerCase() == b.toLowerCase();
   }
 
   SmsThread _parseAndClassifyThread(dynamic raw) {
@@ -284,7 +327,8 @@ class SmsRepository {
       await _db.insertMessages([msg]);
       return true;
     }
-    return false;
+    // nativeId == 0 means sent via SmsManager without a Telephony Outbox URI
+    return nativeId == 0;
   }
 
   Future<void> markThreadAsRead(int threadId) async {

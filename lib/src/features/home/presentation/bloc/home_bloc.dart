@@ -226,8 +226,8 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
       );
 
       if (event.forceSync) {
-        // Fast smart sync for manual refreshes
-        await repository.smartSync();
+        // Full sync for manual refreshes / post-restore reconciliation
+        await repository.smartSync(forceFull: true);
         final allThreads = await repository.getThreads(
           limit: 10000,
           forceSync: false,
@@ -258,7 +258,6 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
     Emitter<HomeState> emit,
   ) {
     final current = state;
-    final category = current is HomeLoaded ? current.activeCategory : 'All';
 
     // Push top 4 threads to native for dynamic shortcuts / Direct Share
     final topThreads = event.threads
@@ -273,13 +272,17 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
         .toList();
     NativeSmsService.pushShortcuts(topThreads);
 
-    emit(
-      HomeLoaded(
-        threads: event.threads,
-        activeCategory: category,
-        isRefreshing: false,
-      ),
-    );
+    if (current is HomeLoaded) {
+      emit(current.copyWith(threads: event.threads, isRefreshing: false));
+    } else {
+      emit(
+        HomeLoaded(
+          threads: event.threads,
+          activeCategory: 'Smart ✦',
+          isRefreshing: false,
+        ),
+      );
+    }
   }
 
   /// Fast SQLite-only refresh — no native call, near-instant.
@@ -307,8 +310,11 @@ class HomeBloc extends Bloc<HomeEvent, HomeState> {
     await repository.upsertThreadFromIncomingSms(event.data);
     final threads = await repository.getThreads(limit: 10000);
     final current = state;
-    final category = current is HomeLoaded ? current.activeCategory : 'All';
-    emit(HomeLoaded(threads: threads, activeCategory: category));
+    if (current is HomeLoaded) {
+      emit(current.copyWith(threads: threads));
+    } else {
+      emit(HomeLoaded(threads: threads, activeCategory: 'Smart ✦'));
+    }
   }
 
   void _onChangeCategory(ChangeCategoryFilter event, Emitter<HomeState> emit) {

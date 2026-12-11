@@ -288,21 +288,22 @@ class ConversationBloc extends Bloc<ConversationEvent, ConversationState> {
     String? contactName;
     String? contactPhotoUri;
 
-    // If navigated via deep link with only threadId, fetch details from DB
-    if (address.isEmpty) {
-      final thread = await repository.getThreadById(event.threadId);
-      if (thread != null) {
-        address = thread.address;
-        contactName = thread.contactName;
-        contactPhotoUri = thread.contactPhotoUri;
-      }
+    // If navigated via deep link or missing contact details, fetch from DB
+    final thread = await repository.getThreadById(event.threadId);
+    if (thread != null) {
+      if (address.isEmpty) address = thread.address;
+      contactName = thread.contactName;
+      contactPhotoUri = thread.contactPhotoUri;
     }
 
     // Subscribe to incoming stream for this conversation
     await _incomingSubscription?.cancel();
     _incomingSubscription = repository.incomingSmsStream.listen((data) {
       final addr = data['address'] as String? ?? '';
-      if (addr == address || address.isEmpty) {
+      final incomingThreadId = (data['threadId'] as num?)?.toInt();
+      if (incomingThreadId == event.threadId ||
+          address.isEmpty ||
+          _addressesMatch(addr, address)) {
         add(IncomingMessageReceived(data));
       }
     }, onError: (_) {});
@@ -324,7 +325,9 @@ class ConversationBloc extends Bloc<ConversationEvent, ConversationState> {
 
       if (effectiveScrollId == null && event.targetDate != null) {
         try {
-          final targetMsg = cached.firstWhere((m) => m.date == event.targetDate);
+          final targetMsg = cached.firstWhere(
+            (m) => m.date == event.targetDate,
+          );
           effectiveScrollId = targetMsg.id;
         } catch (_) {}
       }
@@ -362,7 +365,6 @@ class ConversationBloc extends Bloc<ConversationEvent, ConversationState> {
         offset: 0,
         forceSync: true,
       );
-
 
       if (!isClosed) {
         emit(
@@ -471,7 +473,6 @@ class ConversationBloc extends Bloc<ConversationEvent, ConversationState> {
           emit(current.copyWith(messages: merged, isSending: false));
         }
       }
-
     } catch (_) {
       if (!isClosed) emit(current.copyWith(isSending: false));
     }
@@ -632,6 +633,21 @@ class ConversationBloc extends Bloc<ConversationEvent, ConversationState> {
 
   // ── Helpers ────────────────────────────────────────────────────────────
 
+  static bool _addressesMatch(String a, String b) {
+    if (a == b) return true;
+    final digitsA = a.replaceAll(RegExp(r'\D'), '');
+    final digitsB = b.replaceAll(RegExp(r'\D'), '');
+    if (digitsA.length >= 7 && digitsB.length >= 7) {
+      final tailA = digitsA.length > 10
+          ? digitsA.substring(digitsA.length - 10)
+          : digitsA;
+      final tailB = digitsB.length > 10
+          ? digitsB.substring(digitsB.length - 10)
+          : digitsB;
+      return tailA == tailB;
+    }
+    return a.toLowerCase() == b.toLowerCase();
+  }
 
   /// Merges a fresh page of newest messages with the currently loaded older messages.
   /// Returns DESC order (newest first) for reverse:true ListView.

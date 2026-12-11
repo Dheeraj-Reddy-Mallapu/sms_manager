@@ -74,6 +74,7 @@ class SmsMessage extends Equatable {
     bool? isOptimistic,
     int? type,
     int? subscriptionId,
+    int? status,
   }) => SmsMessage(
     id: id ?? this.id,
     threadId: threadId,
@@ -84,6 +85,7 @@ class SmsMessage extends Equatable {
     type: type ?? this.type,
     isStarred: isStarred ?? this.isStarred,
     subscriptionId: subscriptionId ?? this.subscriptionId,
+    status: status ?? this.status,
     isOptimistic: isOptimistic ?? this.isOptimistic,
   );
 
@@ -98,6 +100,7 @@ class SmsMessage extends Equatable {
     type,
     isStarred,
     subscriptionId,
+    status,
     isOptimistic,
   ];
 }

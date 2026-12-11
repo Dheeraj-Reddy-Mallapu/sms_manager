@@ -15,19 +15,23 @@ import androidx.core.app.RemoteInput
 class SmsReplyReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val address = intent.getStringExtra("address") ?: return
+        val notificationId = intent.getIntExtra("notification_id", address.hashCode())
         val remoteInput = RemoteInput.getResultsFromIntent(intent)
         val replyText = remoteInput?.getCharSequence(SmsReceiver.KEY_REPLY_TEXT)?.toString() ?: return
 
-        Log.d("SmsReplyReceiver", "Inline reply to $address: ${replyText.take(30)}")
+        val pendingResult = goAsync()
+        Thread {
+            try {
+                // Send SMS via our unified SmsSender which handles multipart and delivery tracking
+                SmsSender.sendSms(context, address, replyText, null)
 
-        try {
-            // Send SMS via our unified SmsSender which handles multipart and delivery tracking
-            SmsSender.sendSms(context, address, replyText, null)
-
-            // Dismiss the notification
-            NotificationManagerCompat.from(context).cancel(address.hashCode())
-        } catch (e: Exception) {
-            Log.e("SmsReplyReceiver", "Failed to send reply: ${e.message}")
-        }
+                // Dismiss the notification
+                NotificationManagerCompat.from(context).cancel(notificationId)
+            } catch (e: Exception) {
+                Log.e("SmsReplyReceiver", "Failed to send reply: ${e.message}")
+            } finally {
+                pendingResult.finish()
+            }
+        }.start()
     }
 }

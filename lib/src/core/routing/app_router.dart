@@ -29,7 +29,8 @@ class AppRoutes {
   // ── Path builders (for use outside the widget tree, e.g. IntentService) ─
 
   /// Build the conversation path string without context.
-  static String buildConversationPath(int threadId) => '$_conversation/$threadId';
+  static String buildConversationPath(int threadId) =>
+      '$_conversation/$threadId';
 
   /// Compose path string for use outside widget tree.
   static const composePath = _compose;
@@ -45,13 +46,20 @@ class AppRoutes {
     int? targetDate,
   }) {
     final query = <String, String>{};
-    if (highlightMessageId != null) query['messageId'] = highlightMessageId.toString();
+    if (highlightMessageId != null) {
+      query['messageId'] = highlightMessageId.toString();
+    }
     if (targetDate != null) query['targetDate'] = targetDate.toString();
     if (thread.address.isNotEmpty) query['address'] = thread.address;
     if (thread.contactName != null) query['contactName'] = thread.contactName!;
-    if (thread.contactPhotoUri != null) query['contactPhotoUri'] = thread.contactPhotoUri!;
+    if (thread.contactPhotoUri != null) {
+      query['contactPhotoUri'] = thread.contactPhotoUri!;
+    }
 
-    final uri = Uri(path: '$_conversation/${thread.id}', queryParameters: query.isEmpty ? null : query);
+    final uri = Uri(
+      path: '$_conversation/${thread.id}',
+      queryParameters: query.isEmpty ? null : query,
+    );
     context.push(uri.toString());
   }
 
@@ -65,10 +73,15 @@ class AppRoutes {
     final query = <String, String>{};
     if (thread.address.isNotEmpty) query['address'] = thread.address;
     if (thread.contactName != null) query['contactName'] = thread.contactName!;
-    if (thread.contactPhotoUri != null) query['contactPhotoUri'] = thread.contactPhotoUri!;
+    if (thread.contactPhotoUri != null) {
+      query['contactPhotoUri'] = thread.contactPhotoUri!;
+    }
     if (initialBody != null) query['initialBody'] = initialBody;
 
-    final uri = Uri(path: '$_conversation/${thread.id}', queryParameters: query.isEmpty ? null : query);
+    final uri = Uri(
+      path: '$_conversation/${thread.id}',
+      queryParameters: query.isEmpty ? null : query,
+    );
     context.pushReplacement(uri.toString());
   }
 
@@ -76,11 +89,12 @@ class AppRoutes {
   static void toCompose(BuildContext context, {String? initialBody}) {
     final uri = Uri(
       path: _compose,
-      queryParameters: initialBody != null ? {'initialBody': initialBody} : null,
+      queryParameters: initialBody != null
+          ? {'initialBody': initialBody}
+          : null,
     );
     context.push(uri.toString());
   }
-
 
   /// Open the search screen.
   static void toSearch(BuildContext context) {
@@ -110,7 +124,7 @@ final appRouter = GoRouter(
           builder: (context, state) {
             final threadId = int.parse(state.pathParameters['threadId']!);
             final query = state.uri.queryParameters;
-            
+
             final highlightMessageId = int.tryParse(query['messageId'] ?? '');
             final targetDate = int.tryParse(query['targetDate'] ?? '');
             final address = query['address'];

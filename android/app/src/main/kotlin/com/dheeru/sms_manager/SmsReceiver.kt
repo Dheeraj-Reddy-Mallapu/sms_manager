@@ -11,6 +11,8 @@ import android.os.Build
 import android.provider.ContactsContract
 import android.provider.Telephony
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -44,6 +46,10 @@ class SmsReceiver : BroadcastReceiver() {
 
                 Log.d(TAG, "Incoming SMS from $address: ${body.take(40)}")
 
+                val subId = intent.getIntExtra("subscription", -1).let {
+                    if (it != -1) it else intent.getIntExtra("android.telephony.extra.SUBSCRIPTION_INDEX", -1)
+                }
+
                 // ── 1. Save to system Telephony provider ──
                 val values = android.content.ContentValues().apply {
                     put(Telephony.Sms.ADDRESS, address)
@@ -51,6 +57,9 @@ class SmsReceiver : BroadcastReceiver() {
                     put(Telephony.Sms.DATE, timestamp)
                     put(Telephony.Sms.READ, 0)
                     put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_INBOX)
+                    if (subId != -1 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+                        put(Telephony.Sms.SUBSCRIPTION_ID, subId)
+                    }
                 }
                 context.contentResolver.insert(Telephony.Sms.Inbox.CONTENT_URI, values)
 
@@ -60,23 +69,28 @@ class SmsReceiver : BroadcastReceiver() {
                 val contactPhotoUri = contactInfo.second
                 val displayName = contactName ?: address
 
-                // ── 3. Notify Flutter via EventChannel ──
-                incomingSink?.let { sink ->
-                    try {
-                        sink.success(mapOf(
-                            "address"     to address,
-                            "body"        to body,
-                            "date"        to timestamp,
-                            "contactName" to contactName,
-                            "contactPhotoUri" to contactPhotoUri
-                        ))
-                    } catch (e: Exception) {
-                        Log.w(TAG, "EventChannel push failed: ${e.message}")
+                val threadId = Telephony.Threads.getOrCreateThreadId(context, address)
+
+                // ── 3. Notify Flutter via EventChannel on UI thread ──
+                val payload = mapOf(
+                    "threadId"        to threadId,
+                    "address"         to address,
+                    "body"            to body,
+                    "date"            to timestamp,
+                    "contactName"     to contactName,
+                    "contactPhotoUri" to contactPhotoUri
+                )
+                Handler(Looper.getMainLooper()).post {
+                    incomingSink?.let { sink ->
+                        try {
+                            sink.success(payload)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "EventChannel push failed: ${e.message}")
+                        }
                     }
                 }
 
                 // ── 4. Show push notification ──
-                val threadId = Telephony.Threads.getOrCreateThreadId(context, address)
                 if (MainActivity.activeThreadId != threadId) {
                     showNotification(context, address, displayName, contactPhotoUri, body, timestamp, threadId)
                 } else {
@@ -178,6 +192,9 @@ class SmsReceiver : BroadcastReceiver() {
             }
         }
 
+        val notifId = threadId.toInt()
+        val baseReqCode = notifId * 10
+
         // Tap action → open app
         val openIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -185,7 +202,7 @@ class SmsReceiver : BroadcastReceiver() {
             data = Uri.parse("app://smsmanager/home/conversation/$threadId")
         }
         val openPending = PendingIntent.getActivity(
-            context, address.hashCode(), openIntent ?: Intent(),
+            context, baseReqCode, openIntent ?: Intent(),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
@@ -195,9 +212,10 @@ class SmsReceiver : BroadcastReceiver() {
             .build()
         val replyIntent = Intent(context, SmsReplyReceiver::class.java).apply {
             putExtra("address", address)
+            putExtra("notification_id", notifId)
         }
         val replyPending = PendingIntent.getBroadcast(
-            context, address.hashCode() + 1, replyIntent,
+            context, baseReqCode + 1, replyIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
         )
         val replyAction = NotificationCompat.Action.Builder(
@@ -207,10 +225,11 @@ class SmsReceiver : BroadcastReceiver() {
         // Mark as Read action
         val markReadIntent = Intent(context, SmsMarkReadReceiver::class.java).apply {
             putExtra("address", address)
-            putExtra("notification_id", address.hashCode())
+            putExtra("thread_id", threadId)
+            putExtra("notification_id", notifId)
         }
         val markReadPending = PendingIntent.getBroadcast(
-            context, address.hashCode() + 3, markReadIntent,
+            context, baseReqCode + 2, markReadIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val markReadAction = NotificationCompat.Action.Builder(
@@ -236,10 +255,10 @@ class SmsReceiver : BroadcastReceiver() {
         if (otpCode != null) {
             val copyIntent = Intent(context, OtpCopyReceiver::class.java).apply {
                 putExtra("otp", otpCode)
-                putExtra("notification_id", address.hashCode())
+                putExtra("notification_id", notifId)
             }
             val copyPending = PendingIntent.getBroadcast(
-                context, address.hashCode() + 2, copyIntent,
+                context, baseReqCode + 3, copyIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val copyAction = NotificationCompat.Action.Builder(
@@ -258,7 +277,7 @@ class SmsReceiver : BroadcastReceiver() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             NotificationManagerCompat.from(context).areNotificationsEnabled()
         ) {
-            NotificationManagerCompat.from(context).notify(address.hashCode(), notification)
+            NotificationManagerCompat.from(context).notify(notifId, notification)
         }
     }
 

@@ -130,25 +130,71 @@ END;
   // ── Threads ──────────────────────────────────────────────────────────────
 
   Future<void> upsertThread(SmsThread thread) async {
-    final db = await database;
-    await db.insert(
-      'threads',
-      thread.toMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await upsertThreads([thread]);
   }
 
   Future<void> upsertThreads(List<SmsThread> threads) async {
+    if (threads.isEmpty) return;
     final db = await database;
-    final batch = db.batch();
-    for (final t in threads) {
-      batch.insert(
+    await db.transaction((txn) async {
+      // Preserve local-only flags (isArchived, isMuted, isBlocked) across syncs
+      final flaggedRows = await txn.query(
         'threads',
-        t.toMap(),
-        conflictAlgorithm: ConflictAlgorithm.replace,
+        columns: ['id', 'isArchived', 'isMuted', 'isBlocked'],
+        where: 'isArchived = 1 OR isMuted = 1 OR isBlocked = 1',
       );
-    }
-    await batch.commit(noResult: true);
+      final flagsById = <int, Map<String, Object?>>{
+        for (final r in flaggedRows) (r['id'] as num).toInt(): r,
+      };
+
+      final batch = txn.batch();
+      for (final t in threads) {
+        final flags = flagsById[t.id];
+        final toSave = flags == null
+            ? t
+            : t.copyWith(
+                isArchived: ((flags['isArchived'] as num?)?.toInt() ?? 0) == 1,
+                isMuted: ((flags['isMuted'] as num?)?.toInt() ?? 0) == 1,
+                isBlocked: ((flags['isBlocked'] as num?)?.toInt() ?? 0) == 1,
+              );
+        batch.insert(
+          'threads',
+          toSave.toMap(),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+
+  Future<void> pruneDeletedThreads(Set<int> validThreadIds) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      final rows = await txn.query('threads', columns: ['id']);
+      final staleIds = rows
+          .map((r) => (r['id'] as num).toInt())
+          .where((id) => !validThreadIds.contains(id))
+          .toList();
+      if (staleIds.isEmpty) return;
+
+      for (int i = 0; i < staleIds.length; i += 500) {
+        final chunk = staleIds.sublist(
+          i,
+          (i + 500) > staleIds.length ? staleIds.length : i + 500,
+        );
+        final placeholders = List.filled(chunk.length, '?').join(',');
+        await txn.delete(
+          'threads',
+          where: 'id IN ($placeholders)',
+          whereArgs: chunk,
+        );
+        await txn.delete(
+          'messages',
+          where: 'threadId IN ($placeholders)',
+          whereArgs: chunk,
+        );
+      }
+    });
   }
 
   Future<List<SmsThread>> getThreads({
@@ -235,16 +281,32 @@ END;
   // ── Messages ─────────────────────────────────────────────────────────────
 
   Future<void> insertMessages(List<SmsMessage> messages) async {
+    if (messages.isEmpty) return;
     final db = await database;
-    final batch = db.batch();
-    for (final m in messages) {
-      batch.insert(
+    await db.transaction((txn) async {
+      // Preserve local-only isStarred flag across native syncs
+      final starredRows = await txn.query(
         'messages',
-        m.toMap(),
-        conflictAlgorithm: ConflictAlgorithm.replace,
+        columns: ['id'],
+        where: 'isStarred = 1',
       );
-    }
-    await batch.commit(noResult: true);
+      final starredIds = {
+        for (final r in starredRows) (r['id'] as num).toInt(),
+      };
+
+      final batch = txn.batch();
+      for (final m in messages) {
+        final toSave = starredIds.contains(m.id)
+            ? m.copyWith(isStarred: true)
+            : m;
+        batch.insert(
+          'messages',
+          toSave.toMap(),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+      await batch.commit(noResult: true);
+    });
   }
 
   /// Returns messages ordered newest-first; caller reverses for display.

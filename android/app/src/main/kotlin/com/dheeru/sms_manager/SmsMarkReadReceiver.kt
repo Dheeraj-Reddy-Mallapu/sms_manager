@@ -27,6 +27,18 @@ class SmsMarkReadReceiver : BroadcastReceiver() {
                             "${Telephony.Sms.THREAD_ID} = ? AND ${Telephony.Sms.READ} = 0",
                             arrayOf(threadId.toString())
                         )
+                        try {
+                            val mmsValues = ContentValues().apply {
+                                put(Telephony.Mms.READ, 1)
+                            }
+                            context.contentResolver.update(
+                                Telephony.Mms.Inbox.CONTENT_URI,
+                                mmsValues,
+                                "${Telephony.Mms.THREAD_ID} = ? AND ${Telephony.Mms.READ} = 0",
+                                arrayOf(threadId.toString())
+                            )
+                        } catch (_: Exception) {
+                        }
                     } else if (address != null) {
                         context.contentResolver.update(
                             Telephony.Sms.Inbox.CONTENT_URI,

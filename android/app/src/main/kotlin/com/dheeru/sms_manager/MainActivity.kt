@@ -24,9 +24,57 @@ class MainActivity : FlutterActivity() {
         private const val QUERY_CHANNEL    = "sms_manager/query"
         private const val INCOMING_CHANNEL = "sms_manager/incoming"
         private const val REQUEST_CODE_SET_DEFAULT = 1001
+        const val ACTION_COMPOSE_INTENT = "com.dheeru.sms_manager.ACTION_COMPOSE_INTENT"
+        const val EXTRA_COMPOSE_ADDRESS = "com.dheeru.sms_manager.EXTRA_COMPOSE_ADDRESS"
+        const val EXTRA_COMPOSE_BODY = "com.dheeru.sms_manager.EXTRA_COMPOSE_BODY"
 
         // Track currently active conversation thread ID to suppress notifications
         var activeThreadId: Long? = null
+
+        fun parseSmsIntent(intent: Intent): Pair<String, String> {
+            val action = intent.action
+            val uri = intent.data
+            var address = ""
+            var body = ""
+
+            if (action == Intent.ACTION_SEND) {
+                body = intent.getStringExtra(Intent.EXTRA_TEXT)
+                    ?: intent.getStringExtra("sms_body")
+                    ?: ""
+            } else {
+                if (uri != null) {
+                    val ssp = uri.encodedSchemeSpecificPart ?: uri.schemeSpecificPart ?: ""
+                    val queryStartIndex = ssp.indexOf("?")
+                    address = if (queryStartIndex != -1) {
+                        val rawQuery = ssp.substring(queryStartIndex + 1)
+                        val hierarchicalUri = Uri.parse("https://placeholder/?$rawQuery")
+                        val uriBody = hierarchicalUri.getQueryParameter("body")
+                        if (!uriBody.isNullOrEmpty()) {
+                            body = uriBody
+                        }
+                        ssp.substring(0, queryStartIndex)
+                    } else {
+                        ssp
+                    }
+                }
+                if (body.isEmpty()) {
+                    body = intent.getStringExtra("sms_body")
+                        ?: intent.getStringExtra(Intent.EXTRA_TEXT)
+                        ?: ""
+                }
+            }
+
+            // Decode and strip scheme prefixes and any leading slashes (e.g. smsto:/%2B91...)
+            address = Uri.decode(address)
+                .replace("mmsto:", "", ignoreCase = true)
+                .replace("smsto:", "", ignoreCase = true)
+                .replace("mms:", "", ignoreCase = true)
+                .replace("sms:", "", ignoreCase = true)
+                .trimStart('/')
+                .trim()
+
+            return Pair(address, body)
+        }
     }
 
     // Holds the pending result for requestDefaultSmsRole so we can resolve it
@@ -50,6 +98,20 @@ class MainActivity : FlutterActivity() {
 
     private fun handleIntent(intent: Intent) {
         val action = intent.action
+        if (action == ACTION_COMPOSE_INTENT) {
+            val address = intent.getStringExtra(EXTRA_COMPOSE_ADDRESS) ?: ""
+            val body = intent.getStringExtra(EXTRA_COMPOSE_BODY) ?: ""
+            if (address.isNotEmpty() || body.isNotEmpty()) {
+                val data = mapOf("address" to address, "body" to body)
+                if (intentSink != null) {
+                    intentSink?.success(data)
+                } else {
+                    pendingIntentData = data
+                }
+            }
+            return
+        }
+
         if (action == Intent.ACTION_SENDTO || action == Intent.ACTION_SEND || action == Intent.ACTION_VIEW) {
             val uri = intent.data
             
@@ -58,41 +120,7 @@ class MainActivity : FlutterActivity() {
                 return
             }
 
-            var address = ""
-            var body = ""
-
-            if (action == Intent.ACTION_SEND) {
-                body = intent.getStringExtra(Intent.EXTRA_TEXT) ?: ""
-            } else {
-                if (uri != null) {
-                    val ssp = uri.schemeSpecificPart ?: ""
-                    val queryStartIndex = ssp.indexOf("?")
-                    address = if (queryStartIndex != -1) {
-                        val rawQuery = ssp.substring(queryStartIndex + 1)
-                        val hierarchicalUri = Uri.parse("https://placeholder/?$rawQuery")
-                        val uriBody = hierarchicalUri.getQueryParameter("body")
-                        if (!uriBody.isNullOrEmpty()) {
-                            body = uriBody
-                        }
-                        ssp.substring(0, queryStartIndex)
-                    } else {
-                        ssp
-                    }
-                }
-                if (body.isEmpty()) {
-                    body = intent.getStringExtra("sms_body")
-                        ?: intent.getStringExtra(Intent.EXTRA_TEXT)
-                        ?: ""
-                }
-            }
-
-            // Cleanup address (strip longer prefixes first, then URL-decode)
-            address = Uri.decode(address)
-                .replace("mmsto:", "", ignoreCase = true)
-                .replace("smsto:", "", ignoreCase = true)
-                .replace("mms:", "", ignoreCase = true)
-                .replace("sms:", "", ignoreCase = true)
-                .trim()
+            val (address, body) = parseSmsIntent(intent)
 
             if (address.isNotEmpty() || body.isNotEmpty()) {
                 val data = mapOf("address" to address, "body" to body)

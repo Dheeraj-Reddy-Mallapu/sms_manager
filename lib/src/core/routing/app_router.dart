@@ -112,6 +112,11 @@ class AppRoutes {
 final appRouter = GoRouter(
   initialLocation: '/',
   debugLogDiagnostics: kDebugMode,
+  onException: (context, state, router) {
+    // Guard against unexpected external URI schemes (e.g. sms:, smsto:, mms:, mmsto:)
+    // ever surfacing a raw GoException "Page Not Found" screen.
+    router.go('/home');
+  },
   routes: [
     GoRoute(path: '/', builder: (context, state) => const SplashPage()),
 

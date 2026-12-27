@@ -134,6 +134,7 @@ class MmsDownloadedReceiver : BroadcastReceiver() {
         parsed: MmsPduHelper.ParsedMms,
         newMmsId: Long
     ) {
+        SmsReceiver.createNotificationChannel(context)
         val displayName = resolveDisplayName(context, sender) ?: sender
         val notifId = threadId.toInt()
         val deepLink = if (newMmsId > 0) {
